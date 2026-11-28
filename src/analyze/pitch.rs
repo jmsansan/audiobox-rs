@@ -560,7 +560,8 @@ impl Audio {
     /// later, and a few more, about two periods of `min_hz` (more for a high range:
     /// 114 samples at 48 kHz from 3 to 5 kHz), and 17 samples on each side for
     /// interpolation. Only whole frames are measured, so the last frames of input may fall
-    /// in none; an input shorter than one frame is a single frame, zero-padded.
+    /// in none; an input shorter than one frame is a single frame, padded with the mean
+    /// of what it holds, so that a DC offset makes no step.
     /// A frame is silent when the RMS of its integration window (one period of
     /// `min_hz` less a sample, rounded up, and at least 96 samples), over the
     /// samples the input holds and with their mean removed, is at or below
@@ -719,14 +720,20 @@ impl Audio {
                     _ => 0.0,
                 };
             }
-            // Context the input does not have, before its start or past its end,
-            // takes the window's mean, which the correlation table removes: zeros
-            // would read as a step from any offset.
-            let held = window.min(end - start);
+            // Samples the input does not have, before its start or past its end,
+            // in the frame of a short input as in its context, take a mean, which
+            // the correlation table removes: zeros would read as a step from any
+            // offset. A short input takes the mean of all it holds; a frame the
+            // input fills, its window's.
+            let held = if end - start < span {
+                end - start
+            } else {
+                window
+            };
             let level = context[CONTEXT..CONTEXT + held].iter().sum::<f64>() / held as f64;
             for (j, v) in context.iter_mut().enumerate() {
                 let outside = j < CONTEXT && start + j < CONTEXT
-                    || j >= CONTEXT + span && start + j - CONTEXT >= input_frames;
+                    || j >= CONTEXT && start + j - CONTEXT >= input_frames;
                 if outside {
                     *v = level;
                 }

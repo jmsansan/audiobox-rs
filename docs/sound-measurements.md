@@ -153,9 +153,10 @@ fn melody(voice: &Audio) -> Result<()> {
   the input on each side of the span, for interpolating between samples. A pitch
   describes that span and those samples, so it
   lags the sound by up to that much: at 60 Hz, 33 ms and 17 samples. Only whole frames are
-  measured; an input shorter than one frame is a single frame, zero-padded.
+  measured; an input shorter than one frame is a single frame, padded with the
+  mean of what it holds, so that a DC offset makes no step there.
 - **States.** `Silent` when the RMS of the frame's integration window, over the
-  samples the input holds (not the zeros that pad a short input) and with their
+  samples the input holds (not the padding of a short input) and with their
   mean removed, is at or below `silence_db` (−60 dBFS by default): a DC offset or
   a level stuck at one value is silence. Otherwise YIN takes the first dip of its
   normalized difference, from the shortest period, whose refined bottom is below

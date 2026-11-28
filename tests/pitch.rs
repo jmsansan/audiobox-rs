@@ -1495,3 +1495,20 @@ fn notes_under_a_dominant_third_harmonic_over_a_wide_range() {
         }
     }
 }
+
+#[test]
+fn a_short_clip_on_an_offset_keeps_its_pitch() {
+    // 18 ms of 220 Hz, shorter than a frame from 60 Hz: padded with its mean, so
+    // a DC offset is no step.
+    for offset in [0.0f32, 0.1] {
+        let samples: Vec<f32> = tone(0.018, &[(1, 0.2)], |_| 220.0)
+            .iter()
+            .map(|s| s + offset)
+            .collect();
+        let t = track(samples, PitchOptions::new(60.0, 2000.0, 480));
+        let p = t.frames[0]
+            .frequency_hz
+            .unwrap_or_else(|| panic!("{offset}: {:?}", t.frames[0]));
+        assert!(cents(p, 220.0).abs() < 5.0, "{offset}: {p}");
+    }
+}
