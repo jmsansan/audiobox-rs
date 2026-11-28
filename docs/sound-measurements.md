@@ -170,7 +170,7 @@ fn melody(voice: &Audio) -> Result<()> {
   strong harmonic in the range is the converse: its period lies past the lags
   searched, so nothing corrects the harmonic's dip, which is no exact period of
   the sound, and the pitch is that harmonic, measured roughly (an E2 at 82.41 Hz
-  under a strong second harmonic, from 150 Hz up, reads from 158 to 172 Hz). Set
+  under a strong second harmonic, from 150 Hz up, reads from 157 to 174 Hz). Set
   `min_hz` below the lowest note. `Unvoiced`
   otherwise, as noise, a chord or a transition. Only voiced frames have a pitch;
   nothing is guessed for the others.
