@@ -102,6 +102,9 @@ impl HarmonicOptions {
 pub struct HarmonicEnergy {
     pub options: HarmonicOptions,
     pub sample_rate: u32,
+    /// The analysis window, `"hann"`: the symmetric Hann window of
+    /// [`super::spectrum`], `0.5 − 0.5 cos(2πi / (fft_size − 1))`.
+    pub window: &'static str,
     /// The analysis frames measured.
     pub frames: usize,
     /// Whether the range is shorter than one frame, so that its one frame is
@@ -345,6 +348,7 @@ impl Audio {
         Ok(HarmonicEnergy {
             options: o,
             sample_rate: self.rate,
+            window: "hann",
             frames: count,
             padded,
             fundamental_bins,

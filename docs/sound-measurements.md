@@ -373,13 +373,13 @@ fn inharmonicity(note: &Audio) -> Result<()> {
   measured (one, or all). Frame `i` starts at `range.start + i × hop`, and when
   the hops leave a tail, one more frame ends at the range's end, so that every
   sample of the range is measured; it weighs as much as the fraction of a hop it
-  adds, so that the shares do not jump when a range grows by a sample. They can
-  still move: the extra sample, if far louder than the rest (a splice after a
-  near-silent range), and the end frame, which moves with the range's end and
-  so weighs differently whatever sound it holds, as a short transient near the
-  end of a quiet tone (one sample more, even a silent one, took a 1 kHz tone
-  with such a transient from 43.5 % to 45.8 % inharmonic in one calculation).
-  Steady sound changes by next to nothing. The window tapers toward a frame's ends, so sound within
+  adds, so that a new tail frame starts with little weight. A range one sample
+  longer can still change the shares by a few points: the extra sample, if far
+  louder than the rest (a splice after a near-silent range), and the end frame,
+  which moves with the range's end and so weighs differently whatever sound it
+  holds, as a short transient near the end of a quiet tone (one sample more, even
+  a silent one, took a 1 kHz tone with such a transient from 43.5 % to 45.8 %
+  inharmonic in one calculation). Steady sound changes by next to nothing. The window tapers toward a frame's ends, so sound within
   one FFT frame of a range's start or end weighs less than sound in its middle
   (still only 30 % of the full weight 20,000 samples in, for a 65,536-point
   frame), and a partial heard only there is undercounted: leave the range a

@@ -79,7 +79,8 @@ fn a_bell_partial_adds_its_energy_as_inharmonic() {
 
 #[test]
 fn a_naive_sawtooth_near_nyquist_shows_its_aliases() {
-    // 1234.5 Hz: harmonics above 24 kHz fold back between the harmonics.
+    // 1234.5 Hz: harmonics above 24 kHz fold back, most between the harmonics' bands,
+    // some into one (the 20th to 23,310 Hz, in the 19th's band).
     let f0 = 1234.5;
     let naive: Vec<f32> = (0..48_000)
         .map(|i| {
@@ -260,8 +261,10 @@ fn a_bell_partial_at_a_low_fundamental() {
 
 #[test]
 fn aliases_below_the_fundamental_count() {
-    // A naive sawtooth at 23 kHz: its harmonics fold back below it, the second to
-    // 2 kHz. Only the fundamental is harmonic: 6 / π² of the power.
+    // A naive sawtooth at 23 kHz: its harmonics fold back below half the sample
+    // rate, the second to 2 kHz, the 24th onto 24 kHz itself, a few (the 47th)
+    // onto the fundamental. About the fundamental alone is harmonic: 6 / π² of the
+    // power, within the tolerance those few allow.
     let f0 = 23_000.0;
     let naive: Vec<f32> = (0..48_000)
         .map(|i| {
