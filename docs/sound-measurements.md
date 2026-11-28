@@ -389,8 +389,10 @@ fn inharmonicity(note: &Audio) -> Result<()> {
   only there is miscounted: leave the range a margin of a whole FFT frame
   (`fft_size` samples, 0.68 s for a 41 Hz note at 96 kHz) around what is to be
   measured. Whatever sounds in that margin counts too, so for a note on its own
-  the margin must be quiet: with an E4 as loud in 8,192-sample margins, a 300 ms
-  A3 measured 43 % inharmonic instead of 0.09 %. Within a passage, measure a
+  the margin must be quiet: a 300 ms A3 measured 0.09 % inharmonic on its own
+  range, 3.15 % with 8,192 silent samples on each side (its onset and cutoff are
+  then inside the windows, and their broadband energy counts), and 43 % with an
+  E4 as loud in those margins. Within a passage, measure a
   longer stretch of one note, or accept that its neighbours count.
   Each
   frame's mean is removed before the window, so a DC offset adds nothing, and
