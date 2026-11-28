@@ -166,7 +166,12 @@ fn melody(voice: &Audio) -> Result<()> {
   above `max_hz` has no pitch either: a ceiling above the harmonic gives the
   harmonic as the pitch, and, when the harmonic is the second, the fundamental as
   the alternative (only the octave is offered, so a dominant third harmonic that
-  passes gives its own pitch and no alternative). `Unvoiced`
+  passes gives its own pitch and no alternative). A note below `min_hz` under a
+  strong harmonic in the range is the converse: its period lies past the lags
+  searched, so nothing corrects the harmonic's dip, which is no exact period of
+  the sound, and the pitch is that harmonic, measured roughly (an E2 at 82.41 Hz
+  under a strong second harmonic, from 150 Hz up, reads from 158 to 172 Hz). Set
+  `min_hz` below the lowest note. `Unvoiced`
   otherwise, as noise, a chord or a transition. Only voiced frames have a pitch;
   nothing is guessed for the others.
 - **Pitch.** That dip's period, refined between samples. Dips are measured from
@@ -185,9 +190,10 @@ fn melody(voice: &Audio) -> Result<()> {
   - A parabola misjudges shorter periods, in place and in depth, so every dip of
     one (from 2 samples), in the range or above it, is moved to the table's
     minimum and measured there.
-  - The first four dips, of any period, in order from the shortest lag, whose table or parabola depth is below
-    the threshold plus 0.03 (well below it included) are then placed, and the
-    threshold decides on that. Placing a dip locates it exactly, by the
+  - In order from the shortest lag, dips of any period whose table or parabola
+    depth is below the threshold plus 0.03 (well below it included) are placed,
+    and the threshold decides on that: the first that passes is taken, after at
+    most four placed. Placing a dip locates it exactly, by the
     difference over four periods (64 to 384 samples) mid-window with the signal
     itself interpolated by the same sinc, and measures it exactly, by that
     difference over the whole window, its first samples included, both there and
@@ -197,7 +203,8 @@ fn melody(voice: &Audio) -> Result<()> {
   The first dip whose depth passes the threshold is YIN's choice. When none
   does, the deepest by the table not yet placed is, and is the choice if it
   passes: the table can put a narrow pulse's period so far above its exact depth
-  that it is never placed. When one does, three checks follow, in this order.
+  that it is never placed, and then only the third check below follows. When
+  one passes in order, three checks follow, in this order.
   - Of the dips the chosen period is no whole fraction of (within 3 %, up to 32
     periods, beyond which a repeat is not matched), the shortest the table puts below the threshold and
     at most half as deep, or else the deepest, is placed, and is the choice when

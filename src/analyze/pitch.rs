@@ -554,10 +554,12 @@ impl Audio {
     /// sound is, and the best other period, by the YIN method (de Cheveigné and
     /// Kawahara, 2002).
     ///
-    /// Frame `i` starts at input frame `i * hop` and reads two periods of
-    /// `min_hz` and a few samples: the first period is compared with the samples up
-    /// to one period
-    /// later. Only whole frames are measured, so the last frames of input may fall
+    /// Frame `i` starts at input frame `i * hop` and reads
+    /// [`PitchTrack::span_frames`]: its integration window (one period of `min_hz`,
+    /// at least 96 samples) compared with the samples up to one period of `min_hz`
+    /// later, and a few more, about two periods of `min_hz` (more for a high range:
+    /// 114 samples at 48 kHz from 3 to 5 kHz), and 17 samples on each side for
+    /// interpolation. Only whole frames are measured, so the last frames of input may fall
     /// in none; an input shorter than one frame is a single frame, zero-padded.
     /// A frame is silent when the RMS of its integration window (one period of
     /// `min_hz` less a sample, rounded up, and at least 96 samples), over the
