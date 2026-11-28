@@ -845,15 +845,25 @@ impl Audio {
                     // of its repeats, the deepest by the table is placed, and taken
                     // instead when it passes at most half as deep.
                     let chosen = all[c];
-                    // Whether `lag` is a whole number of chosen periods.
+                    // Whether `lag` is a whole number of chosen periods, within a
+                    // tenth of one, however many: a semitone of a long repeat would
+                    // take in its neighbours (17 periods of a tone are 5.67 of a
+                    // three-period dip, within a semitone of 6).
                     let whole = |lag: f64| {
                         let r = lag / chosen.lag;
-                        r.round() >= 1.0 && {
-                            let q = r / r.round();
-                            q.max(1.0 / q) < semitone
-                        }
+                        r.round() >= 1.0 && (r - r.round()).abs() <= 0.1
                     };
-                    if let Some(i) = deepest(&all, &|i, b| i != c && !whole(b.lag)) {
+                    // The shortest such dip the table puts at most half as deep,
+                    // as YIN prefers the shortest period, or else the deepest.
+                    let other = |i: usize, b: &Bottom| i != c && !whole(b.lag);
+                    let candidate = (0..all.len())
+                        .find(|&i| {
+                            other(i, &all[i])
+                                && all[i].depth < o.threshold
+                                && all[i].depth <= chosen.depth / 2.0
+                        })
+                        .or_else(|| deepest(&all, &other));
+                    if let Some(i) = candidate {
                         all[i] = place(all[i]);
                         let d = all[i];
                         if d.depth < o.threshold && d.depth <= chosen.depth / 2.0 && !whole(d.lag) {
@@ -870,13 +880,18 @@ impl Audio {
                         let chosen = all[c];
                         let multiple = |lag: f64| {
                             let r = lag / chosen.lag;
-                            (r.round() >= 2.0 && {
-                                let q = r / r.round();
-                                q.max(1.0 / q) < semitone
-                            })
-                            .then(|| r.round())
+                            (r.round() >= 2.0 && (r - r.round()).abs() <= 0.1).then(|| r.round())
                         };
-                        if let Some(i) = deepest(&all, &|_, b| multiple(b.lag).is_some()) {
+                        // The deepest by the table, the shortest of those within
+                        // 0.01 of it, as the true repeats are about equally deep.
+                        let candidate =
+                            deepest(&all, &|_, b| multiple(b.lag).is_some()).and_then(|best| {
+                                let floor = all[best].depth + 0.01;
+                                (0..all.len()).find(|&i| {
+                                    multiple(all[i].lag).is_some() && all[i].depth <= floor
+                                })
+                            });
+                        if let Some(i) = candidate {
                             all[i] = place(all[i]);
                             let d = all[i];
                             if let Some(k) = multiple(d.lag).filter(|_| d.depth < chosen.depth) {

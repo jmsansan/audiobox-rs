@@ -1456,3 +1456,18 @@ fn a_repeat_sets_the_period_only_where_it_passes() {
         assert!(frame.confidence > 1.0 - 0.15, "{frame:?}");
     }
 }
+
+#[test]
+fn a_long_repeat_is_not_taken_for_a_whole_number_of_periods() {
+    // A high fundamental under a strong third harmonic, over a wide range: every
+    // frame has the note or its harmonic, never a deep subharmonic.
+    let f = 1108.73;
+    let t = track(
+        tone(0.2, &[(1, 0.1675), (3, 0.5)], |_| f),
+        PitchOptions::new(60.0, 2000.0, 480),
+    );
+    for frame in &t.frames {
+        let p = frame.frequency_hz.expect("voiced");
+        assert!(cents(p, f).abs() < 5.0, "{frame:?}");
+    }
+}

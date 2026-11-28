@@ -204,7 +204,8 @@ fn melody(voice: &Audio) -> Result<()> {
     the sound (twice the period of a dominant third harmonic, 2/3 of the
     fundamental's, under a weak 220 Hz), while a true period is a whole fraction
     of its repeats.
-  - The deepest dip at a whole number k ≥ 2 of the chosen periods is placed.
+  - The deepest dip at a whole number k ≥ 2 of the chosen periods (the shortest
+    of those within 0.01 of the deepest by the table) is placed.
     When it is deeper, the chosen period is set to its k-th part, with the depth
     measured exactly there, if that passes; if it does not, the chosen dip passed
     only where its own search misplaced it (a dominant harmonic's dip is no
@@ -268,7 +269,7 @@ return `InvalidArgument`. `min_hz` is at least `sample_rate / MAX_PITCH_LAG`
 integration window, 16 × 2¹⁶ for eight exact searches and 950 × W
 for the correlation table, the exact depths and the refinement of dips),
 counted before any frame is measured, or `LimitExceeded`. Ten minutes at
-48 kHz from 60 Hz to 2 kHz every 10 ms is about 110 billion (about 20 s here for
+48 kHz from 60 Hz to 2 kHz every 10 ms is about 110 billion (about 19 s here for
 a high-pitched sound). Several channels
 are mixed once, into one buffer of the input's length. Silent frames skip the
 transforms. The FFT uses the platform's math, so pitches are for reports and
@@ -279,8 +280,8 @@ Evaluation on the generated fixtures of `tests/pitch.rs`, free to share, at 48 k
 
 | Fixture | Settings | Voiced frames | Largest error |
 | --- | --- | --- | --- |
-| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | under 0.001, 0.002 and 0.002 cents |
-| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | under 0.001 cents |
+| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | 0.0002, 0.0022 and 0.0021 cents |
+| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | 0.0001 and 0.0002 cents |
 | Glide 220 → 440 Hz in 1 s | 100 Hz–1 kHz, 10 ms hop | all | 5.0 cents from the pitch at the frame's middle |
 | 440 Hz with ±50 cents of vibrato at 5 Hz | 100 Hz–1 kHz, 5 ms hop | all | 6.4 cents, likewise |
 | White noise, 0.5 s | 60 Hz–2 kHz, 10 ms hop | none of 47 | — |
