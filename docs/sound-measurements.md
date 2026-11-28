@@ -165,8 +165,8 @@ fn melody(voice: &Audio) -> Result<()> {
   period's multiples. So a weak fundamental in the range under a strong harmonic
   above `max_hz` has no pitch either: a ceiling above the harmonic gives the
   harmonic as the pitch, and, when the harmonic is the second, the fundamental as
-  the alternative (only the octave is offered, so a dominant third harmonic gives
-  its own pitch and no alternative). `Unvoiced`
+  the alternative (only the octave is offered, so a dominant third harmonic that
+  passes gives its own pitch and no alternative). `Unvoiced`
   otherwise, as noise, a chord or a transition. Only voiced frames have a pitch;
   nothing is guessed for the others.
 - **Pitch.** That dip's period, refined between samples. Dips are measured from
@@ -200,7 +200,12 @@ fn melody(voice: &Audio) -> Result<()> {
   that it is never placed. Then a quarter, a third and half the chosen period,
   the deepest dip by the table within a semitone of each, are placed, and the
   first that passes, from the shortest, is the choice instead, so that a repeat
-  of the period is not taken for it. If the chosen period is outside the range,
+  of the period is not taken for it. Before that, the deepest dip by the table
+  is placed too, and is the choice when it passes at most half as deep as the
+  chosen one and the chosen period is no whole fraction of it: a loose threshold
+  can pass a repeat of a strong harmonic that is no period of the sound (twice
+  the period of a dominant third harmonic, 2/3 of the fundamental's, under a
+  weak 220 Hz), while a true period is a whole fraction of its repeats. If the chosen period is outside the range,
   the frame has no pitch. In a sweep of 16, 44.1 and 48 kHz, five ranges,
   thresholds of 0.15, 0.02 and 0.01 and six spectra (sines, 3 and 10 harmonics,
   sawtooths and 5 % pulses up to 0.45 × the sample rate, 2 % pulses of 20
@@ -263,8 +268,8 @@ Evaluation on the generated fixtures of `tests/pitch.rs`, free to share, at 48 k
 
 | Fixture | Settings | Voiced frames | Largest error |
 | --- | --- | --- | --- |
-| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | 0.001, 0.009 and 0.002 cents |
-| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | 0.04 and 0.7 cents |
+| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | under 0.001, 0.002 and 0.002 cents |
+| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | under 0.001 cents |
 | Glide 220 → 440 Hz in 1 s | 100 Hz–1 kHz, 10 ms hop | all | 5.0 cents from the pitch at the frame's middle |
 | 440 Hz with ±50 cents of vibrato at 5 Hz | 100 Hz–1 kHz, 5 ms hop | all | 6.4 cents, likewise |
 | White noise, 0.5 s | 60 Hz–2 kHz, 10 ms hop | none of 47 | — |

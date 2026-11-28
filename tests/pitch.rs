@@ -1374,21 +1374,26 @@ fn placed_pitches_rescued_depths_and_a_third_of_the_period() {
         assert!(cents(p, f).abs() < 5.0, "{frame:?}");
         assert_eq!(frame.alternative, None, "{frame:?}");
     }
-    // Rising from a quarter of its level: an unvoiced frame's confidence is its
-    // best dip as measured exactly.
-    let samples: Vec<f32> = (0..4800)
+    // With a threshold no dip passes, even exactly: the frames are unvoiced, and
+    // their confidence is their best dip as placed, near 1 for this steady pulse,
+    // not its depth by the table (about 0.1 short of that).
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let samples: Vec<f32> = (0..9600)
         .map(|i| {
-            (pulse(RATE, f, 20, i) * (0.25 + 0.04 * (i as f64 - 100.0)).clamp(0.0, 1.0)) as f32
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let noise = (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            (pulse(RATE, f, 20, i) + 0.001 * noise) as f32
         })
         .collect();
     let strict = PitchOptions {
-        threshold: 0.01,
-        ..PitchOptions::new(711.0, 1383.0, 100)
+        threshold: 0.0001,
+        ..PitchOptions::new(700.0, 1500.0, 480)
     };
-    let t = mono(samples).pitch_track(&strict).unwrap();
-    let frame = t.frames[1];
-    if frame.state == PitchState::Unvoiced {
-        assert!(frame.confidence > 0.75, "{frame:?}");
+    for frame in &mono(samples).pitch_track(&strict).unwrap().frames {
+        assert_eq!(frame.state, PitchState::Unvoiced, "{frame:?}");
+        assert!(frame.confidence > 0.98, "{frame:?}");
     }
     // At 16 kHz and threshold 0.002: neither the period's second nor third
     // repeat, but the period.
@@ -1407,5 +1412,24 @@ fn placed_pitches_rescued_depths_and_a_third_of_the_period() {
     {
         let p = frame.frequency_hz.expect("voiced");
         assert!(cents(p, g).abs() < 5.0, "{frame:?}");
+    }
+}
+
+#[test]
+fn a_dominant_third_harmonic_is_not_taken_at_a_repeat() {
+    // A weak 220 Hz under a strong third harmonic: two periods of the harmonic
+    // pass the default threshold, but they are no period of the sound.
+    let t = track(
+        tone(0.2, &[(1, 0.17), (3, 0.5)], |_| 220.0),
+        PitchOptions::new(100.0, 800.0, 480),
+    );
+    for frame in &t.frames {
+        if let Some(p) = frame.frequency_hz {
+            assert!(
+                cents(p, 220.0).abs() < 5.0 || cents(p, 660.0).abs() < 5.0,
+                "{frame:?}"
+            );
+            assert_eq!(frame.alternative, None, "{frame:?}");
+        }
     }
 }

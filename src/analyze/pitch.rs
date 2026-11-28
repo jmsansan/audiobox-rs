@@ -20,9 +20,9 @@ const MIN_PITCH_WINDOW: usize = 96;
 const EXACT_LAG: f64 = 48.0;
 /// The work, per frame, of the exact searches in the units of
 /// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and six more (the
-/// deepest dip when none passed, a quarter, a third and half the chosen period,
-/// then the two alternatives), each 10 evaluations of at most 384 terms of 32
-/// taps, within 20 × 2^16.
+/// deepest dip, placed whether one passed or not, a quarter, a third and half
+/// the chosen period, then the two alternatives), each 10 evaluations of at
+/// most 384 terms of 32 taps, within 20 × 2^16.
 const EXACT_WORK: u64 = 20 << 16;
 /// The work per frame of the window of the rest: the correlation table's lags
 /// beyond the transforms' (2 × `CONTEXT`), up to twenty exact depths over the
@@ -560,8 +560,10 @@ impl Audio {
     /// `silence_db`: a DC offset or a level stuck at one value is silence.
     /// Otherwise YIN takes the first dip of its normalized difference, from the
     /// shortest period, whose bottom, measured exactly, is below `threshold` (or
-    /// the deepest by the table when none is), or a quarter, a third or half its
-    /// period when that, measured exactly, is below it too. The frame is voiced when
+    /// the deepest by the table when none is; or the deepest when it passes at most
+    /// half as deep and the first is no whole fraction of its period), or a
+    /// quarter, a third or half its period when that, measured exactly, is below
+    /// it too. The frame is voiced when
     /// that dip's period lies in the range (within 5 cents of an end, and then set
     /// to it): a tone outside the range has no pitch rather than one of its
     /// period's multiples, and so has a weak fundamental under a strong harmonic
@@ -829,12 +831,30 @@ impl Audio {
                 // its exact depth, past the margin that has it placed. When no dip
                 // passed, the deepest by the table not yet placed is, and is YIN's
                 // choice when it passes the threshold.
-                if first.is_none() {
-                    if let Some(i) = deepest(&all, &|i, _| !measured.contains(&i)) {
+                if let Some(c) = first {
+                    // A loose threshold can pass a repeat of a strong harmonic's
+                    // period that is no period of the sound (two periods of a
+                    // dominant third harmonic, 2/3 of the fundamental's). The
+                    // deepest dip by the table is placed, and taken instead when it
+                    // is at most half as deep and the chosen period is no whole
+                    // fraction of it, as a true period is of its repeats.
+                    let chosen = all[c];
+                    if let Some(i) = deepest(&all, &|i, _| i != c) {
                         all[i] = place(all[i]);
-                        if all[i].depth < o.threshold {
+                        let d = all[i];
+                        let r = d.lag / chosen.lag;
+                        let whole = r.round() >= 1.0 && {
+                            let q = r / r.round();
+                            q.max(1.0 / q) < semitone
+                        };
+                        if d.depth < o.threshold && d.depth <= chosen.depth / 2.0 && !whole {
                             first = Some(i);
                         }
+                    }
+                } else if let Some(i) = deepest(&all, &|i, _| !measured.contains(&i)) {
+                    all[i] = place(all[i]);
+                    if all[i].depth < o.threshold {
+                        first = Some(i);
                     }
                 }
                 // And YIN's first dip can be a repeat of the period: a quarter, a
