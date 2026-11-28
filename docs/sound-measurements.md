@@ -154,7 +154,11 @@ fn melody(voice: &Audio) -> Result<()> {
   describes that span and those samples, so it
   lags the sound by up to that much: at 60 Hz, 33 ms and 17 samples. Only whole frames are
   measured; an input shorter than one frame is a single frame, padded with the
-  mean of what it holds, so that a DC offset makes no step there.
+  mean of what it holds, so that a DC offset makes no step there. The padding
+  still enters its comparisons, so such a clip is measured roughly: an 18 ms
+  220 Hz sine, tracked from 60 Hz, errs by up to 15 cents with its phase (and so
+  can fall past a range end close to it), while from 25 ms on it is exact. Give
+  a short clip a higher `min_hz`, which shortens the frame.
 - **States.** `Silent` when the RMS of the frame's integration window, over the
   samples the input holds (not the padding of a short input) and with their
   mean removed, is at or below `silence_db` (−60 dBFS by default): a DC offset or
