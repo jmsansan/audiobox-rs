@@ -198,8 +198,10 @@ fn melody(voice: &Audio) -> Result<()> {
   does, the deepest by the table not yet placed is, and is the choice if it
   passes: the table can put a narrow pulse's period so far above its exact depth
   that it is never placed. When one does, three checks follow, in this order.
-  - Of the dips the chosen period is no whole fraction of, the deepest by the
-    table is placed, and is the choice when it passes at most half as deep: a
+  - Of the dips the chosen period is no whole fraction of (within a tenth of a
+    period, however many), the shortest the table puts below the threshold and
+    at most half as deep, or else the deepest, is placed, and is the choice when
+    it passes at most half as deep: a
     loose threshold can pass a repeat of a strong harmonic that is no period of
     the sound (twice the period of a dominant third harmonic, 2/3 of the
     fundamental's, under a weak 220 Hz), while a true period is a whole fraction
