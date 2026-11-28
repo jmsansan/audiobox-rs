@@ -388,7 +388,10 @@ fn inharmonicity(note: &Audio) -> Result<()> {
   a 48,128-sample range with 8,192-point frames every 2,048). So a partial heard
   only there is miscounted: leave the range a margin of a whole FFT frame
   (`fft_size` samples, 0.68 s for a 41 Hz note at 96 kHz) around what is to be
-  measured.
+  measured. Whatever sounds in that margin counts too, so for a note on its own
+  the margin must be quiet: with an E4 as loud in 8,192-sample margins, a 300 ms
+  A3 measured 43 % inharmonic instead of 0.09 %. Within a passage, measure a
+  longer stretch of one note, or accept that its neighbours count.
   Each
   frame's mean is removed before the window, so a DC offset adds nothing, and
   every bin but DC counts: rumble and aliases away from the harmonics are
