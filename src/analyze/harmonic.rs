@@ -30,8 +30,8 @@ pub struct HarmonicOptions {
     /// fraction of one (`fft_size / hop` a multiple of 4), at which the squared
     /// Hann windows sum to a nearly constant weight (within 0.3 % at 32 points, far
     /// less for longer frames), so that a sound weighs the same wherever it
-    /// falls between the range's margins (a whole frame at each end, where the
-    /// windows taper; see the guide); content below a few bins, which each
+    /// falls between the range's margins (a whole frame at each end, where it
+    /// weighs less, or near the end more; see the guide); content below a few bins, which each
     /// frame's mean removal and the skipped DC bin treat by frame, can still vary
     /// by a few percent with its alignment (3 % for a two-cycle 11.7 Hz burst).
     pub hop: usize,

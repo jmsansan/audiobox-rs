@@ -379,12 +379,16 @@ fn inharmonicity(note: &Audio) -> Result<()> {
   which moves with the range's end and so weighs differently whatever sound it
   holds, as a short transient near the end of a quiet tone (one sample more, even
   a silent one, took a 1 kHz tone with such a transient from 43.5 % to 45.8 %
-  inharmonic in one calculation). Steady sound changes by next to nothing. The window tapers toward a frame's ends, so sound within
-  one FFT frame of a range's start or end weighs less than sound in its middle
+  inharmonic in one calculation). Steady sound changes by next to nothing.
+  Within one FFT frame of a range's start or end, sound does not weigh what it
+  weighs in the middle. Near the start, where the window tapers, it weighs less
   (still only 30 % of the full weight 20,000 samples in, for a 65,536-point
-  frame), and a partial heard only there is undercounted: leave the range a
-  margin of a whole FFT frame (`fft_size` samples, 0.68 s for a 41 Hz note at
-  96 kHz) around what is to be measured.
+  frame). Near the end it weighs less too, or, where the end-aligned frame
+  overlaps the last whole frames, more (7.6 % more 5,120 samples from the end of
+  a 48,128-sample range with 8,192-point frames every 2,048). So a partial heard
+  only there is miscounted: leave the range a margin of a whole FFT frame
+  (`fft_size` samples, 0.68 s for a 41 Hz note at 96 kHz) around what is to be
+  measured.
   Each
   frame's mean is removed before the window, so a DC offset adds nothing, and
   every bin but DC counts: rumble and aliases away from the harmonics are
