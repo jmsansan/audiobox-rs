@@ -177,7 +177,8 @@ fn melody(voice: &Audio) -> Result<()> {
   nothing is guessed for the others.
 - **Pitch.** That dip's period, refined between samples. Dips are measured from
   a table of the window's correlations at whole lags, with the window's mean
-  removed (missing context takes that mean): the difference over the whole
+  removed (missing context takes that mean, or, for an input shorter than a
+  frame, the mean of all it holds, as its padding does): the difference over the whole
   window at a fractional lag is its correlation term interpolated from the
   table by a 32-tap Kaiser-windowed sinc whose taps sum to 1 (the correlation
   of the window with a band-limited sound is band-limited too, and a DC offset
