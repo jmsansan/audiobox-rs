@@ -88,12 +88,19 @@ fn a_naive_sawtooth_near_nyquist_shows_its_aliases() {
             (0.5 * (2.0 * phase - 1.0)) as f32
         })
         .collect();
-    // The same sawtooth with only the harmonics below half the sample rate.
-    let list: Vec<(f64, f64)> = (1..)
-        .map(|k| (k as f64 * f0, 0.5 * 2.0 / (PI * k as f64)))
-        .take_while(|p| p.0 < RATE as f64 / 2.0)
+    // The same sawtooth with only the harmonics below half the sample rate: its
+    // Fourier series, 0.5 (2 frac(x) − 1) = −(1/π) Σ sin(2πkx) / k, cut there.
+    let top = ((RATE as f64 / 2.0) / f0).ceil() as usize - 1;
+    let limited: Vec<f32> = (0..48_000)
+        .map(|i| {
+            let x = i as f64 * f0 / RATE as f64;
+            (-(1..=top)
+                .map(|k| (2.0 * PI * k as f64 * x).sin() / k as f64)
+                .sum::<f64>()
+                / PI) as f32
+        })
         .collect();
-    let limited = energy(partials(&list, 48_000), f0);
+    let limited = energy(limited, f0);
     let aliased = energy(naive, f0);
     let (clean, dirty) = (
         limited.inharmonic_share.unwrap(),
