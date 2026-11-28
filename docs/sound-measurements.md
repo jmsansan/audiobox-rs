@@ -225,7 +225,8 @@ fn melody(voice: &Audio) -> Result<()> {
     measured exactly there, if that passes; if it does not, the chosen dip passed
     only where its own search misplaced it (a dominant harmonic's dip is no
     exact period of the sound: by 30 cents for the third harmonic of a weak
-    130.81 Hz), and the repeat is the choice when it passes. When the period is
+    130.81 Hz), and the repeat is the choice when it passes at most half as deep (a
+    repeat about as deep, as in noise, is no sign of that). When the period is
     set from an odd k, twice it is no other octave, and is not offered.
   - A quarter, a third and half the chosen period, where a dip lies within a
     semitone of each, are measured exactly at that fraction, where a true

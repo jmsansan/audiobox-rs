@@ -1512,3 +1512,29 @@ fn a_short_clip_on_an_offset_keeps_its_pitch() {
         assert!(cents(p, 220.0).abs() < 5.0, "{offset}: {p}");
     }
 }
+
+#[test]
+fn a_noisy_note_is_not_taken_at_a_repeat() {
+    // A C6 sine in uniform noise at about 3 dB SNR: the frame whose first dip
+    // passed near the note is not taken at a third of it (a repeat about as
+    // deep as the noise), as it was.
+    let f = 1046.5;
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let samples: Vec<f32> = tone(0.5, &[(1, 0.5)], |_| f)
+        .iter()
+        .map(|s| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let noise = (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            s + (0.25 * 2.0 * noise) as f32
+        })
+        .collect();
+    let t = track(samples, PitchOptions::new(60.0, 2000.0, 480));
+    for frame in &t.frames {
+        if frame.start_frame == 3840 {
+            let p = frame.frequency_hz.expect("voiced");
+            assert!(cents(p, f / 3.0).abs() > 50.0, "{frame:?}");
+        }
+    }
+}

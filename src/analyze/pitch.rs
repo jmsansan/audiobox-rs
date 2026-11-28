@@ -921,10 +921,11 @@ impl Audio {
                                     all[c].depth = depth;
                                     all[c].lowered = 0.0;
                                     repeat = Some(k);
-                                } else if d.depth < o.threshold {
+                                } else if d.depth < o.threshold && d.depth <= chosen.depth / 2.0 {
                                     // The chosen dip passed only where its search
-                                    // misplaced it: the repeat, which passes, is the
-                                    // period.
+                                    // misplaced it: the repeat, which passes at most
+                                    // half as deep, is the period. A repeat about as
+                                    // deep, as in noise, is no evidence of that.
                                     first = Some(i);
                                 }
                             }
