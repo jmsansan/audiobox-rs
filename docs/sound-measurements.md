@@ -197,21 +197,26 @@ fn melody(voice: &Audio) -> Result<()> {
   The first dip whose depth passes the threshold is YIN's choice. When none
   does, the deepest by the table not yet placed is, and is the choice if it
   passes: the table can put a narrow pulse's period so far above its exact depth
-  that it is never placed. Then a quarter, a third and half the chosen period,
-  the deepest dip by the table within a semitone of each, are placed, and the
-  first that passes, from the shortest, is the choice instead, so that a repeat
-  of the period is not taken for it. Before that, the deepest dip by the table
-  is placed too, and is the choice when it passes at most half as deep as the
-  chosen one and the chosen period is no whole fraction of it: a loose threshold
-  can pass a repeat of a strong harmonic that is no period of the sound (twice
-  the period of a dominant third harmonic, 2/3 of the fundamental's, under a
-  weak 220 Hz), while a true period is a whole fraction of its repeats; of the
-  dips the chosen period is no whole fraction of, the deepest by the table is
-  the one placed. Then, when the deepest dip at a whole number k ≥ 2 of the chosen
-  periods, placed, is deeper, the chosen period is set to its k-th part: a
-  dominant harmonic's dip is no exact period of the sound, and its own search
-  misplaces it (by 30 cents for the third harmonic of a weak 130.81 Hz). Twice
-  the period is then no other octave when k is odd, and is not offered. If the chosen period is outside the range,
+  that it is never placed. When one does, three checks follow, in this order.
+  - Of the dips the chosen period is no whole fraction of, the deepest by the
+    table is placed, and is the choice when it passes at most half as deep: a
+    loose threshold can pass a repeat of a strong harmonic that is no period of
+    the sound (twice the period of a dominant third harmonic, 2/3 of the
+    fundamental's, under a weak 220 Hz), while a true period is a whole fraction
+    of its repeats.
+  - The deepest dip at a whole number k ≥ 2 of the chosen periods is placed.
+    When it is deeper, the chosen period is set to its k-th part, with the depth
+    measured exactly there, if that passes; if it does not, the chosen dip passed
+    only where its own search misplaced it (a dominant harmonic's dip is no
+    exact period of the sound: by 30 cents for the third harmonic of a weak
+    130.81 Hz), and the repeat is the choice when it passes. When the period is
+    set from an odd k, twice it is no other octave, and is not offered.
+  - A quarter, a third and half the chosen period, where a dip lies within a
+    semitone of each, are measured exactly at that fraction, where a true
+    period of the sound lies, and the first that passes, from the shortest, is
+    the choice instead, so that a repeat of the period is not taken for it.
+
+  If the chosen period is outside the range,
   the frame has no pitch. In a sweep of 16, 44.1 and 48 kHz, five ranges,
   thresholds of 0.15, 0.02 and 0.01 and six spectra (sines, 3 and 10 harmonics,
   sawtooths and 5 % pulses up to 0.45 × the sample rate, 2 % pulses of 20
@@ -258,12 +263,12 @@ Bad options, a missing channel, a range outside the input and non-finite samples
 return `InvalidArgument`. `min_hz` is at least `sample_rate / MAX_PITCH_LAG`
 (8192) and `max_hz` at most `sample_rate / MIN_PITCH_LAG` (8). The default
 `Limits` apply, plus at most `MAX_PITCH_FRAMES` (1,048,576) frames and
-`MAX_PITCH_WORK` (2³⁷, a work estimate of frames × (L × (log₂ L + 1) + 22 × 2¹⁶ +
-1000 × W), with L the power of two at or above the frame's span, W the
-integration window, 22 × 2¹⁶ for eleven exact searches and 1000 × W
+`MAX_PITCH_WORK` (2³⁷, a work estimate of frames × (L × (log₂ L + 1) + 16 × 2¹⁶ +
+950 × W), with L the power of two at or above the frame's span, W the
+integration window, 16 × 2¹⁶ for eight exact searches and 950 × W
 for the correlation table, the exact depths and the refinement of dips),
 counted before any frame is measured, or `LimitExceeded`. Ten minutes at
-48 kHz from 60 Hz to 2 kHz every 10 ms is about 136 billion (about 22 s here for
+48 kHz from 60 Hz to 2 kHz every 10 ms is about 110 billion (about 20 s here for
 a high-pitched sound). Several channels
 are mixed once, into one buffer of the input's length. Silent frames skip the
 transforms. The FFT uses the platform's math, so pitches are for reports and

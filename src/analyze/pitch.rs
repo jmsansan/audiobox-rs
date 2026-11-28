@@ -19,17 +19,16 @@ const MIN_PITCH_WINDOW: usize = 96;
 /// difference between samples; longer ones by a parabola.
 const EXACT_LAG: f64 = 48.0;
 /// The work, per frame, of the exact searches in the units of
-/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and seven more (the
+/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and four more (the
 /// deepest dip, placed whether one passed or not, the deepest at a whole number
-/// of chosen periods, a quarter, a third and half the chosen period, then the
-/// two alternatives), each 10 evaluations of at most 384 terms of 32 taps,
-/// within 22 × 2^16.
-const EXACT_WORK: u64 = 22 << 16;
+/// of chosen periods, then the two alternatives), each 10 evaluations of at
+/// most 384 terms of 32 taps, within 16 × 2^16.
+const EXACT_WORK: u64 = 16 << 16;
 /// The work per frame of the window of the rest: the correlation table's lags
-/// beyond the transforms' (2 × `CONTEXT`), up to twenty-two exact depths over the
-/// window (22 × 32) and the refinement of the dips from the table, at most one
+/// beyond the transforms' (2 × `CONTEXT`), up to twenty exact depths over the
+/// window (20 × 32) and the refinement of the dips from the table, at most one
 /// every two lags, a few hundred operations each; rounded up.
-const WINDOW_WORK: u64 = 1000;
+const WINDOW_WORK: u64 = 950;
 /// The most exact searches of a short period in one frame, within `EXACT_WORK`.
 const MAX_EXACT: usize = 4;
 /// How far above the threshold a short dip's table depth may be and still have
@@ -46,9 +45,9 @@ const CONTEXT: usize = HALF + 1;
 /// The widest median smoothing, in frames.
 pub const MAX_PITCH_MEDIAN: usize = 15;
 /// The most work one [`Audio::pitch_track`] is allowed, as an estimate: analysis
-/// frames × (L × (log₂ L + 1) + 22 × 2^16 + 1000 × W), with L the transform size, the
+/// frames × (L × (log₂ L + 1) + 16 × 2^16 + 950 × W), with L the transform size, the
 /// power of two at or above [`PitchTrack::span_frames`], W the integration
-/// window, 22 × 2^16 for eleven exact searches and 1000 × W for the
+/// window, 16 × 2^16 for eight exact searches and 950 × W for the
 /// correlation table, the exact depths and the refinement of dips. Every frame
 /// counts, silent or not.
 pub const MAX_PITCH_WORK: u64 = 1 << 37;
@@ -881,8 +880,23 @@ impl Audio {
                             all[i] = place(all[i]);
                             let d = all[i];
                             if let Some(k) = multiple(d.lag).filter(|_| d.depth < chosen.depth) {
-                                all[c].lag = d.lag / k;
-                                repeat = Some(k);
+                                // Measured at its new place, and kept only when it
+                                // passes there, with that depth.
+                                let lag = d.lag / k;
+                                if let Some(depth) = yin
+                                    .exact_depth(&context, lag)
+                                    .filter(|&depth| depth < o.threshold)
+                                {
+                                    all[c].lag = lag;
+                                    all[c].depth = depth;
+                                    all[c].lowered = 0.0;
+                                    repeat = Some(k);
+                                } else if d.depth < o.threshold {
+                                    // The chosen dip passed only where its search
+                                    // misplaced it: the repeat, which passes, is the
+                                    // period.
+                                    first = Some(i);
+                                }
                             }
                         }
                     }
@@ -893,24 +907,27 @@ impl Audio {
                     }
                 }
                 // And YIN's first dip can be a repeat of the period: a quarter, a
-                // third and half the chosen period, the deepest dip by the table
-                // within a semitone of each, are placed, and the first that passes,
-                // from the shortest, is YIN's choice. Three searches.
-                let mut half = None;
-                let mut promoted = false;
+                // third and half the chosen period, where a dip lies within a
+                // semitone of each, are measured exactly, and the first that
+                // passes, from the shortest, is YIN's choice. Three exact depths.
                 if let Some(c) = first {
                     let lag = all[c].lag;
                     for k in [4.0, 3.0, 2.0] {
-                        if let Some(i) = deepest(&all, &|_, b| octave_of(b, lag, 1.0 / k)) {
-                            all[i] = place(all[i]);
-                            if k == 2.0 {
-                                half = Some(i);
-                            }
-                            if all[i].depth < o.threshold {
-                                first = Some(i);
-                                promoted = true;
-                                break;
-                            }
+                        // Measured exactly at that fraction, where a true period
+                        // of the sound lies, rather than where a search in a dip
+                        // near it would go; only where such a dip is.
+                        let Some(i) = deepest(&all, &|_, b| octave_of(b, lag, 1.0 / k)) else {
+                            continue;
+                        };
+                        if let Some(depth) = yin
+                            .exact_depth(&context, lag / k)
+                            .filter(|&depth| depth < o.threshold)
+                        {
+                            all[i].lag = lag / k;
+                            all[i].depth = depth;
+                            all[i].lowered = 0.0;
+                            first = Some(i);
+                            break;
                         }
                     }
                 }
@@ -942,7 +959,7 @@ impl Audio {
                         };
                         Some(all[i]).filter(|b| in_range(b.lag) && octave_of(b, chosen.lag, k))
                     };
-                    let below = octave(0.5, half.filter(|_| !promoted));
+                    let below = octave(0.5, None);
                     // Twice the period is no octave of a sound that repeats at an
                     // odd number of them (a dominant third harmonic's).
                     let above =

@@ -330,10 +330,10 @@ fn bad_arguments_are_refused() {
     assert_eq!(error.code, ErrorCode::LimitExceeded);
     assert_eq!(error.message, "Too many pitch analysis frames");
     // The work limit, 2^37, at its edge: at 20 Hz a frame spans 4807 frames,
-    // integrates over 2399 and transforms 8192, so 34746 frames ×
-    // (8192 × (13 + 1) + 22 × 2^16 + 1000 × 2399) fit and one more does not. The input
+    // integrates over 2399 and transforms 8192, so 39926 frames ×
+    // (8192 × (13 + 1) + 16 × 2^16 + 950 × 2399) fit and one more does not. The input
     // is silent, so nothing is transformed.
-    for (frames, fits) in [(34746, true), (34747, false)] {
+    for (frames, fits) in [(39926, true), (39927, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 4806]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(20.0, 1000.0, 1));
         match fits {
@@ -342,9 +342,9 @@ fn bad_arguments_are_refused() {
         }
     }
     // A shorter frame: 100 Hz to 2 kHz spans 962 frames, integrates over 479 and
-    // transforms 1024, so 71136 frames × (1024 × (10 + 1) + 22 × 2^16 + 1000 ×
+    // transforms 1024, so 90725 frames × (1024 × (10 + 1) + 16 × 2^16 + 950 ×
     // 479) fit and one more does not.
-    for (frames, fits) in [(71136, true), (71137, false)] {
+    for (frames, fits) in [(90725, true), (90726, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 961]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(100.0, 2000.0, 1));
         match fits {
@@ -1436,5 +1436,23 @@ fn a_dominant_third_harmonic_is_not_taken_at_a_repeat() {
             );
             assert_eq!(frame.alternative, None, "{f}: {frame:?}");
         }
+    }
+}
+
+#[test]
+fn a_repeat_sets_the_period_only_where_it_passes() {
+    // A weak fundamental under a strong octave: wherever the pitch is, its
+    // confidence is 1 minus its depth, below the threshold.
+    let t = track(
+        tone(0.2, &[(1, 0.135), (2, 0.5)], |_| 130.81),
+        PitchOptions::new(100.0, 2000.0, 480),
+    );
+    for frame in &t.frames {
+        let p = frame.frequency_hz.expect("voiced");
+        assert!(
+            cents(p, 130.81).abs() < 5.0 || cents(p, 261.62).abs() < 5.0,
+            "{frame:?}"
+        );
+        assert!(frame.confidence > 1.0 - 0.15, "{frame:?}");
     }
 }
