@@ -19,15 +19,16 @@ const MIN_PITCH_WINDOW: usize = 96;
 /// difference between samples; longer ones by a parabola.
 const EXACT_LAG: f64 = 48.0;
 /// The work, per frame, of the exact searches in the units of
-/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and four more (the
-/// deepest dip when none passed, the half period, then the two alternatives),
-/// each 10 evaluations of at most 384 terms of 32 taps, within 16 × 2^16.
-const EXACT_WORK: u64 = 16 << 16;
+/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and six more (the
+/// deepest dip when none passed, a quarter, a third and half the chosen period,
+/// then the two alternatives), each 10 evaluations of at most 384 terms of 32
+/// taps, within 20 × 2^16.
+const EXACT_WORK: u64 = 20 << 16;
 /// The work per frame of the window of the rest: the correlation table's lags
-/// beyond the transforms' (2 × `CONTEXT`), up to sixteen exact depths over the
-/// window (16 × 32) and the refinement of the dips from the table, at most one
+/// beyond the transforms' (2 × `CONTEXT`), up to twenty exact depths over the
+/// window (20 × 32) and the refinement of the dips from the table, at most one
 /// every two lags, a few hundred operations each; rounded up.
-const WINDOW_WORK: u64 = 800;
+const WINDOW_WORK: u64 = 950;
 /// The most exact searches of a short period in one frame, within `EXACT_WORK`.
 const MAX_EXACT: usize = 4;
 /// How far above the threshold a short dip's table depth may be and still have
@@ -44,9 +45,9 @@ const CONTEXT: usize = HALF + 1;
 /// The widest median smoothing, in frames.
 pub const MAX_PITCH_MEDIAN: usize = 15;
 /// The most work one [`Audio::pitch_track`] is allowed, as an estimate: analysis
-/// frames × (L × (log₂ L + 1) + 16 × 2^16 + 800 × W), with L the transform size, the
+/// frames × (L × (log₂ L + 1) + 20 × 2^16 + 950 × W), with L the transform size, the
 /// power of two at or above [`PitchTrack::span_frames`], W the integration
-/// window, 16 × 2^16 for eight exact searches and 800 × W for the
+/// window, 20 × 2^16 for ten exact searches and 950 × W for the
 /// correlation table, the exact depths and the refinement of dips. Every frame
 /// counts, silent or not.
 pub const MAX_PITCH_WORK: u64 = 1 << 37;
@@ -554,19 +555,20 @@ impl Audio {
     /// later. Only whole frames are measured, so the last frames of input may fall
     /// in none; an input shorter than one frame is a single frame, zero-padded.
     /// A frame is silent when the RMS of its integration window (one period of
-    /// `min_hz`, at least 96 samples), over the samples it
-    /// holds and with their mean removed, is at or below `silence_db`: a DC offset
-    /// or a level stuck at one value is silence. Otherwise YIN takes the first dip
-    /// of its normalized difference, from the shortest period, whose bottom,
-    /// refined between samples, is below `threshold` (or the deepest by the table,
-    /// measured exactly, when none is), or half its period when that, measured
-    /// exactly, is below it too. The frame is voiced when
+    /// `min_hz` less a sample, rounded up, and at least 96 samples), over the
+    /// samples the input holds and with their mean removed, is at or below
+    /// `silence_db`: a DC offset or a level stuck at one value is silence.
+    /// Otherwise YIN takes the first dip of its normalized difference, from the
+    /// shortest period, whose bottom, measured exactly, is below `threshold` (or
+    /// the deepest by the table when none is), or a quarter, a third or half its
+    /// period when that, measured exactly, is below it too. The frame is voiced when
     /// that dip's period lies in the range (within 5 cents of an end, and then set
     /// to it): a tone outside the range has no pitch rather than one of its
     /// period's multiples, and so has a weak fundamental under a strong harmonic
-    /// above `max_hz`. Dips of periods under 48 frames are refined by evaluating
-    /// the difference between samples over the whole window before the threshold
-    /// decides; others by a parabola. Other frames have no pitch. With
+    /// above `max_hz`. Dips are refined from a correlation table (periods under 48
+    /// frames) or by a parabola, and those near the threshold are then located and
+    /// measured exactly, with the signal interpolated, before the threshold
+    /// decides. Other frames have no pitch. With
     /// all channels, the mean of the channels is tracked.
     ///
     /// It is a tool for one voice: in a chord or a mix it finds the period the
@@ -769,70 +771,12 @@ impl Audio {
                 // about 1 / window, too coarse for a strict threshold. Up to
                 // `MAX_EXACT` such measurements a frame, kept for the confidence and
                 // the alternative too.
-                // A short period is placed exactly first, and a longer one within
-                // 20 cents of an end of the range, where a cent can decide; another
-                // longer one is measured at its parabola's place, which a short
-                // search would bias for a dip that is no exact period, and located
-                // exactly only when it fails there, as the parabola can misplace a
-                // dip so narrow that a fraction of a sample decides a strict
-                // threshold. A dip that fails keeps its own place.
-                let cents_to_end = |lag: f64| {
-                    let f = rate / lag;
-                    (1200.0 * (f / o.min_hz).log2())
-                        .abs()
-                        .min((1200.0 * (f / o.max_hz).log2()).abs())
-                };
-                // At most one search and two exact depths a dip.
-                let measure = |b: &mut Bottom| {
-                    let first = b.lag < EXACT_LAG || cents_to_end(b.lag) < 20.0;
-                    let mut own = None;
-                    if !first {
-                        own = yin.exact_depth(&context, b.lag);
-                        if let Some(depth) = own.filter(|&d| d < o.threshold) {
-                            b.depth = depth;
-                            b.lowered = 0.0;
-                            return;
-                        }
-                    }
-                    let lag = yin.exact(x, b.lag);
-                    if let Some(depth) = yin.exact_depth(&context, lag) {
-                        if depth < o.threshold {
-                            b.lag = lag;
-                            b.depth = depth;
-                        } else if let Some(own) = own.or_else(|| yin.exact_depth(&context, b.lag)) {
-                            b.depth = own.min(depth);
-                        }
-                        b.lowered = 0.0;
-                    } else if let Some(own) = own {
-                        b.depth = own;
-                        b.lowered = 0.0;
-                    }
-                };
-                // In YIN's order, from the shortest lag, up to `MAX_EXACT` dips near
-                // the threshold are measured, enough that a few that fail leave
-                // some for a deeper one.
-                let mut searches = 0;
-                let mut first = None;
-                let mut measured = [usize::MAX; MAX_EXACT];
-                for b in all.iter_mut() {
-                    if b.depth < o.threshold + EXACT_MARGIN && searches < MAX_EXACT {
-                        measured[searches] = b.at;
-                        searches += 1;
-                        measure(b);
-                    }
-                    if b.depth < o.threshold {
-                        first = Some(*b);
-                        break;
-                    }
-                }
-                let dips = |from: usize| all.iter().copied().filter(move |b| b.at >= from);
-                // Within a semitone of `k` times the period `lag`.
-                let octave_of = |b: &Bottom, lag: f64, k: f64| {
-                    let r = b.lag / (lag * k);
-                    r.max(1.0 / r) < semitone
-                };
-                // A dip located exactly and measured there and at its own place,
-                // the deeper kept: one search and two exact depths.
+                //
+                // A dip is measured exactly by placing it: located exactly over
+                // four periods mid-window, and measured over the whole window there
+                // and at its own place, the deeper kept, so that a search biased
+                // for a dip that is no exact period never makes it shallower. One
+                // search and two exact depths; what is placed stays in `all`.
                 let place = |mut b: Bottom| {
                     let at = yin.exact(x, b.lag);
                     let here = yin.exact_depth(&context, at);
@@ -851,60 +795,105 @@ impl Audio {
                     }
                     b
                 };
-                // The deepest dip by the table within a semitone of `k` times the
-                // period `lag`, placed; in the range, before and after, when
-                // `range`. One search, however many dips the band holds.
-                let octave_dip = |lag: f64, k: f64, range: bool| {
-                    let b = dips(0)
-                        .filter(|b| (!range || in_range(b.lag)) && octave_of(b, lag, k))
-                        .min_by(|a, b| a.depth.total_cmp(&b.depth))?;
-                    Some(place(b)).filter(|b| !range || in_range(b.lag))
+                // Within a semitone of `k` times the period `lag`.
+                let octave_of = |b: &Bottom, lag: f64, k: f64| {
+                    let r = b.lag / (lag * k);
+                    r.max(1.0 / r) < semitone
                 };
-                // The table can put the dip of a narrow pulse's period far above
-                // its exact depth, past the margin that has it measured. When no
-                // dip passed, the deepest by the table not yet measured is placed,
-                // and is YIN's choice when it passes the threshold.
-                if first.is_none() {
-                    first = dips(0)
-                        .filter(|b| !measured.contains(&b.at))
-                        .min_by(|a, b| a.depth.total_cmp(&b.depth))
-                        .map(place)
-                        .filter(|b| b.depth < o.threshold);
-                }
-                // And YIN's first dip can be the period's repeat: half the chosen
-                // period, placed, is YIN's choice when it passes the threshold.
-                let mut half = None;
-                let mut promoted = false;
-                if let Some(chosen) = first {
-                    half = octave_dip(chosen.lag, 0.5, false);
-                    if let Some(h) = half.filter(|h| h.depth < o.threshold) {
-                        first = Some(h);
-                        promoted = true;
+                // The dip of `all` deepest by the table among those `wanted`.
+                let deepest = |all: &[Bottom], wanted: &dyn Fn(usize, &Bottom) -> bool| {
+                    all.iter()
+                        .enumerate()
+                        .filter(|(i, b)| wanted(*i, b))
+                        .min_by(|a, b| a.1.depth.total_cmp(&b.1.depth))
+                        .map(|(i, _)| i)
+                };
+                // In YIN's order, from the shortest lag, up to `MAX_EXACT` dips near
+                // the threshold are placed, enough that a few that fail leave some
+                // for a deeper one.
+                let mut searches = 0;
+                let mut first = None;
+                let mut measured = [usize::MAX; MAX_EXACT];
+                for (i, b) in all.iter_mut().enumerate() {
+                    if b.depth < o.threshold + EXACT_MARGIN && searches < MAX_EXACT {
+                        measured[searches] = i;
+                        searches += 1;
+                        *b = place(*b);
+                    }
+                    if b.depth < o.threshold {
+                        first = Some(i);
+                        break;
                     }
                 }
-                if let Some(chosen) = first.filter(|b| in_range(b.lag)) {
+                // The table can put the dip of a narrow pulse's period far above
+                // its exact depth, past the margin that has it placed. When no dip
+                // passed, the deepest by the table not yet placed is, and is YIN's
+                // choice when it passes the threshold.
+                if first.is_none() {
+                    if let Some(i) = deepest(&all, &|i, _| !measured.contains(&i)) {
+                        all[i] = place(all[i]);
+                        if all[i].depth < o.threshold {
+                            first = Some(i);
+                        }
+                    }
+                }
+                // And YIN's first dip can be a repeat of the period: a quarter, a
+                // third and half the chosen period, the deepest dip by the table
+                // within a semitone of each, are placed, and the first that passes,
+                // from the shortest, is YIN's choice. Three searches.
+                let mut half = None;
+                let mut promoted = false;
+                if let Some(c) = first {
+                    let lag = all[c].lag;
+                    for k in [4.0, 3.0, 2.0] {
+                        if let Some(i) = deepest(&all, &|_, b| octave_of(b, lag, 1.0 / k)) {
+                            all[i] = place(all[i]);
+                            if k == 2.0 {
+                                half = Some(i);
+                            }
+                            if all[i].depth < o.threshold {
+                                first = Some(i);
+                                promoted = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(c) = first.filter(|&c| in_range(all[c].lag)) {
+                    let chosen = all[c];
                     frame.state = PitchState::Voiced;
                     frame.frequency_hz = Some(pitch(chosen.lag));
                     frame.confidence = (1.0 - chosen.depth).clamp(0.0, 1.0);
                     // The other octave: the deeper of the two dips in the range
-                    // nearest half and twice the period, each placed and measured
-                    // as the pitch is. Half the period counts only when its
-                    // confidence is above one half, so that a clean tone has no
-                    // rival there either. Twice the period, which any periodic
-                    // sound repeats at, counts only when deeper than the pitch by
-                    // more than 0.01 and the parabola's uncertainty.
-                    let octave = |b: &Bottom, k: f64| octave_of(b, chosen.lag, k);
-                    // The half period measured already, unless it became the
-                    // pitch: at most three searches after YIN's.
-                    let half = match promoted {
-                        true => octave_dip(chosen.lag, 0.5, true),
-                        false => half.filter(|h| in_range(h.lag)),
+                    // nearest half and twice the period, deepest by the table within
+                    // a semitone of each and placed as the pitch is; one its place
+                    // puts outside the range is not offered. Half the period counts
+                    // only when its confidence is above one half, so that a clean
+                    // tone has no rival there either. Twice the period, which any
+                    // periodic sound repeats at, counts only when deeper than the
+                    // pitch by more than 0.01 and the parabola's uncertainty. The
+                    // half period placed already is used again unless it became
+                    // the pitch: at most two more searches.
+                    let mut octave = |k: f64, again: Option<usize>| {
+                        let i = match again {
+                            Some(i) => i,
+                            None => {
+                                let i = deepest(&all, &|_, b| {
+                                    in_range(b.lag) && octave_of(b, chosen.lag, k)
+                                })?;
+                                all[i] = place(all[i]);
+                                i
+                            }
+                        };
+                        Some(all[i]).filter(|b| in_range(b.lag) && octave_of(b, chosen.lag, k))
                     };
-                    frame.alternative = [half, octave_dip(chosen.lag, 2.0, true)]
+                    let below = octave(0.5, half.filter(|_| !promoted));
+                    let above = octave(2.0, None);
+                    frame.alternative = [below, above]
                         .into_iter()
                         .flatten()
                         .filter(|b| {
-                            octave(b, 0.5) && b.depth < 0.5
+                            octave_of(b, chosen.lag, 0.5) && b.depth < 0.5
                                 || b.depth < chosen.depth - 0.01 - b.lowered.max(chosen.lowered)
                         })
                         .min_by(|a, b| a.depth.total_cmp(&b.depth))
@@ -914,10 +903,11 @@ impl Audio {
                         });
                 } else {
                     frame.state = PitchState::Unvoiced;
-                    // How periodic the frame is at its best dip in the range; 0
-                    // without one.
-                    let best = dips(lo)
-                        .filter(|b| in_range(b.lag))
+                    // How periodic the frame is at its best dip in the range, as
+                    // placed when it was; 0 without one.
+                    let best = all
+                        .iter()
+                        .filter(|b| b.at >= lo && in_range(b.lag))
                         .map(|b| b.depth)
                         .fold(1.0, f64::min);
                     frame.confidence = (1.0 - best).clamp(0.0, 1.0);

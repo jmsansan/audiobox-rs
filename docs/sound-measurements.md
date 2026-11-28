@@ -146,14 +146,16 @@ fn melody(voice: &Audio) -> Result<()> {
 
 - **Frames.** Frame `i` starts at input frame `i × hop` and reads
   `PitchTrack::span_frames`: an integration window of one period of `min_hz`
-  (at least 96 samples, so that a narrow range of high pitches still integrates
-  over several periods), compared with the samples up to one period later and a
+  less a sample, rounded up (`ceil(sample_rate / min_hz) − 1`, 799 at 48 kHz and
+  60 Hz), and at least 96 samples, so that a narrow range of high pitches still
+  integrates over several periods, compared with the samples up to one period later and a
   few more, for the margin below `min_hz`. Every frame also reads 17 samples of
   the input on each side of the span, for interpolating between samples. A pitch
   describes that span and those samples, so it
   lags the sound by up to that much: at 60 Hz, 33 ms and 17 samples. Only whole frames are
   measured; an input shorter than one frame is a single frame, zero-padded.
-- **States.** `Silent` when the RMS of the frame's integration window, with its
+- **States.** `Silent` when the RMS of the frame's integration window, over the
+  samples the input holds (not the zeros that pad a short input) and with their
   mean removed, is at or below `silence_db` (−60 dBFS by default): a DC offset or
   a level stuck at one value is silence. Otherwise YIN takes the first dip of its
   normalized difference, from the shortest period, whose refined bottom is below
@@ -184,31 +186,27 @@ fn melody(voice: &Audio) -> Result<()> {
     one (from 2 samples), in the range or above it, is moved to the table's
     minimum and measured there.
   - The first four dips, of any period, in order from the shortest lag, whose table or parabola depth is below
-    the threshold plus 0.03 (well below it included) are then measured exactly,
-    and the threshold decides on that: the difference over the whole window,
-    its first samples included, with the signal itself interpolated by the same
-    sinc. A short one, and a longer one whose parabola puts it within 20 cents of
-    an end of the range, where a cent can decide, is first located exactly too,
-    the same way over four periods (64 to 384 samples) mid-window; another longer
-    one is measured at its parabola's place, which a short search would bias for
-    a dip that is no exact period, and located exactly only when it fails there:
-    the parabola can misplace a dip so narrow (a pulse's) that a fraction of a
-    sample decides a strict threshold. A dip that then fails the threshold keeps
-    its own place.
-    The table's depth is too coarse for a strict threshold.
-  The first dip whose depth passes the threshold is YIN's choice, unless the
-  deepest dip by the table within a semitone of half its period, located and
-  measured exactly, passes too: the table can put a narrow pulse's period so far
-  above its exact depth that it is never measured, and its repeat would be
-  chosen an octave low. When no dip passes, the deepest by the table not yet
-  measured is located and measured exactly, and is the choice if it passes (then
-  half its period is tried as above), as for such a pulse whose repeat lies past
-  the search. If the chosen period is outside the range, the frame has
-  no pitch. In the tests, across 16, 44.1
-  and 48 kHz, sines err by 0.12 cents at most, tones of up to 10 harmonics by 2
-  cents (in the parabola's range, just above 48 samples), as long as the sound
-  has no strong content within a tenth of the Nyquist frequency, which no
-  interpolation follows. An estimate within 5 cents past an end of the range is
+    the threshold plus 0.03 (well below it included) are then placed, and the
+    threshold decides on that. Placing a dip locates it exactly, by the
+    difference over four periods (64 to 384 samples) mid-window with the signal
+    itself interpolated by the same sinc, and measures it exactly, by that
+    difference over the whole window, its first samples included, both there and
+    at its own place: the deeper is kept, so that a search biased for a dip that
+    is no exact period never makes it shallower. The table's depth is too coarse
+    for a strict threshold.
+  The first dip whose depth passes the threshold is YIN's choice. When none
+  does, the deepest by the table not yet placed is, and is the choice if it
+  passes: the table can put a narrow pulse's period so far above its exact depth
+  that it is never placed. Then a quarter, a third and half the chosen period,
+  the deepest dip by the table within a semitone of each, are placed, and the
+  first that passes, from the shortest, is the choice instead, so that a repeat
+  of the period is not taken for it. If the chosen period is outside the range,
+  the frame has no pitch. In a sweep of 16, 44.1 and 48 kHz, five ranges,
+  thresholds of 0.15, 0.02 and 0.01 and six spectra (sines, 3 and 10 harmonics,
+  sawtooths and 5 % pulses up to 0.45 × the sample rate, 2 % pulses of 20
+  harmonics), every frame
+  was within 0.13 cents. Strong content within a tenth of the Nyquist frequency,
+  which no interpolation follows, can still shift it. An estimate within 5 cents past an end of the range is
   set to that end. `max_hz` is at most `sample_rate / MIN_PITCH_LAG`, so that a
   pitch spans at least 8 samples (6 kHz at 48 kHz). **Confidence** is 1 minus
   the normalized difference at the refined bottom, from 0 to 1: of the pitch's
@@ -249,12 +247,12 @@ Bad options, a missing channel, a range outside the input and non-finite samples
 return `InvalidArgument`. `min_hz` is at least `sample_rate / MAX_PITCH_LAG`
 (8192) and `max_hz` at most `sample_rate / MIN_PITCH_LAG` (8). The default
 `Limits` apply, plus at most `MAX_PITCH_FRAMES` (1,048,576) frames and
-`MAX_PITCH_WORK` (2³⁷, a work estimate of frames × (L × (log₂ L + 1) + 16 × 2¹⁶ +
-800 × W), with L the power of two at or above the frame's span, W the
-integration window, 16 × 2¹⁶ for eight exact searches and 800 × W
+`MAX_PITCH_WORK` (2³⁷, a work estimate of frames × (L × (log₂ L + 1) + 20 × 2¹⁶ +
+950 × W), with L the power of two at or above the frame's span, W the
+integration window, 20 × 2¹⁶ for ten exact searches and 950 × W
 for the correlation table, the exact depths and the refinement of dips),
 counted before any frame is measured, or `LimitExceeded`. Ten minutes at
-48 kHz from 60 Hz to 2 kHz every 10 ms is about 103 billion (about 16 s here for
+48 kHz from 60 Hz to 2 kHz every 10 ms is about 126 billion (about 16 s here for
 a high-pitched sound). Several channels
 are mixed once, into one buffer of the input's length. Silent frames skip the
 transforms. The FFT uses the platform's math, so pitches are for reports and

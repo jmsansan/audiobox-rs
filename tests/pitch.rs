@@ -330,10 +330,10 @@ fn bad_arguments_are_refused() {
     assert_eq!(error.code, ErrorCode::LimitExceeded);
     assert_eq!(error.message, "Too many pitch analysis frames");
     // The work limit, 2^37, at its edge: at 20 Hz a frame spans 4807 frames,
-    // integrates over 2399 and transforms 8192, so 44587 frames ×
-    // (8192 × (13 + 1) + 16 × 2^16 + 800 × 2399) fit and one more does not. The input
+    // integrates over 2399 and transforms 8192, so 37100 frames ×
+    // (8192 × (13 + 1) + 20 × 2^16 + 950 × 2399) fit and one more does not. The input
     // is silent, so nothing is transformed.
-    for (frames, fits) in [(44587, true), (44588, false)] {
+    for (frames, fits) in [(37100, true), (37101, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 4806]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(20.0, 1000.0, 1));
         match fits {
@@ -342,9 +342,9 @@ fn bad_arguments_are_refused() {
         }
     }
     // A shorter frame: 100 Hz to 2 kHz spans 962 frames, integrates over 479 and
-    // transforms 1024, so 95242 frames × (1024 × (10 + 1) + 16 × 2^16 + 800 ×
+    // transforms 1024, so 77341 frames × (1024 × (10 + 1) + 20 × 2^16 + 950 ×
     // 479) fit and one more does not.
-    for (frames, fits) in [(95242, true), (95243, false)] {
+    for (frames, fits) in [(77341, true), (77342, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 961]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(100.0, 2000.0, 1));
         match fits {
@@ -1347,5 +1347,65 @@ fn a_period_no_dip_passes_by_the_table_and_rivals_placed_out_of_the_range() {
         if let Some(a) = frame.alternative {
             assert!(cents(a.frequency_hz, 220.0).abs() > 1.0, "{frame:?}");
         }
+    }
+}
+
+#[test]
+fn placed_pitches_rescued_depths_and_a_third_of_the_period() {
+    // A 2 % pulse of `n` harmonics at `f` Hz, in cosine phase.
+    let pulse = |rate: u32, f: f64, n: usize, i: usize| -> f64 {
+        (1..=n)
+            .map(|k| {
+                let k = k as f64;
+                0.1 * (PI * k * 0.02).sin() / k * (2.0 * PI * k * f * i as f64 / rate as f64).cos()
+            })
+            .sum()
+    };
+    let f = 987.77;
+    // At the default threshold: the pitch is placed exactly, so its repeat is no
+    // deeper and offers no octave below.
+    let samples: Vec<f32> = (0..9600).map(|i| pulse(RATE, f, 21, i) as f32).collect();
+    for frame in &mono(samples)
+        .pitch_track(&PitchOptions::new(400.0, 1500.0, 480))
+        .unwrap()
+        .frames
+    {
+        let p = frame.frequency_hz.expect("voiced");
+        assert!(cents(p, f).abs() < 5.0, "{frame:?}");
+        assert_eq!(frame.alternative, None, "{frame:?}");
+    }
+    // Rising from a quarter of its level: an unvoiced frame's confidence is its
+    // best dip as measured exactly.
+    let samples: Vec<f32> = (0..4800)
+        .map(|i| {
+            (pulse(RATE, f, 20, i) * (0.25 + 0.04 * (i as f64 - 100.0)).clamp(0.0, 1.0)) as f32
+        })
+        .collect();
+    let strict = PitchOptions {
+        threshold: 0.01,
+        ..PitchOptions::new(711.0, 1383.0, 100)
+    };
+    let t = mono(samples).pitch_track(&strict).unwrap();
+    let frame = t.frames[1];
+    if frame.state == PitchState::Unvoiced {
+        assert!(frame.confidence > 0.75, "{frame:?}");
+    }
+    // At 16 kHz and threshold 0.002: neither the period's second nor third
+    // repeat, but the period.
+    let rate = 16_000;
+    let g = 440.367;
+    let samples: Vec<f32> = (0..4800).map(|i| pulse(rate, g, 16, i) as f32).collect();
+    let strict = PitchOptions {
+        threshold: 0.002,
+        ..PitchOptions::new(137.0, 660.0, 160)
+    };
+    for frame in &Audio::new(vec![samples], rate)
+        .unwrap()
+        .pitch_track(&strict)
+        .unwrap()
+        .frames
+    {
+        let p = frame.frequency_hz.expect("voiced");
+        assert!(cents(p, g).abs() < 5.0, "{frame:?}");
     }
 }
