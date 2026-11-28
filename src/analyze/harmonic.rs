@@ -222,8 +222,8 @@ impl Audio {
         let length = o.range.len();
         // Whole frames every hop, and one more ending at the range's end when the
         // hops leave a tail, so that every sample is measured. The last frame
-        // weighs as much as the fraction of a hop it adds, so that the shares do
-        // not jump as a range grows by a sample.
+        // weighs as much as the fraction of a hop it adds, so that a new tail frame
+        // starts with little weight (the guide says what can still move).
         let (count, tail, tail_weight) = match length {
             0 => (0, false, 0.0),
             n if n < o.fft_size => (1, false, 0.0),
