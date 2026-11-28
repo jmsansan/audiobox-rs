@@ -19,16 +19,17 @@ const MIN_PITCH_WINDOW: usize = 96;
 /// difference between samples; longer ones by a parabola.
 const EXACT_LAG: f64 = 48.0;
 /// The work, per frame, of the exact searches in the units of
-/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and six more (the
-/// deepest dip, placed whether one passed or not, a quarter, a third and half
-/// the chosen period, then the two alternatives), each 10 evaluations of at
-/// most 384 terms of 32 taps, within 20 × 2^16.
-const EXACT_WORK: u64 = 20 << 16;
+/// [`MAX_PITCH_WORK`]: up to [`MAX_EXACT`] in YIN's order and seven more (the
+/// deepest dip, placed whether one passed or not, the deepest at a whole number
+/// of chosen periods, a quarter, a third and half the chosen period, then the
+/// two alternatives), each 10 evaluations of at most 384 terms of 32 taps,
+/// within 22 × 2^16.
+const EXACT_WORK: u64 = 22 << 16;
 /// The work per frame of the window of the rest: the correlation table's lags
-/// beyond the transforms' (2 × `CONTEXT`), up to twenty exact depths over the
-/// window (20 × 32) and the refinement of the dips from the table, at most one
+/// beyond the transforms' (2 × `CONTEXT`), up to twenty-two exact depths over the
+/// window (22 × 32) and the refinement of the dips from the table, at most one
 /// every two lags, a few hundred operations each; rounded up.
-const WINDOW_WORK: u64 = 950;
+const WINDOW_WORK: u64 = 1000;
 /// The most exact searches of a short period in one frame, within `EXACT_WORK`.
 const MAX_EXACT: usize = 4;
 /// How far above the threshold a short dip's table depth may be and still have
@@ -45,9 +46,9 @@ const CONTEXT: usize = HALF + 1;
 /// The widest median smoothing, in frames.
 pub const MAX_PITCH_MEDIAN: usize = 15;
 /// The most work one [`Audio::pitch_track`] is allowed, as an estimate: analysis
-/// frames × (L × (log₂ L + 1) + 20 × 2^16 + 950 × W), with L the transform size, the
+/// frames × (L × (log₂ L + 1) + 22 × 2^16 + 1000 × W), with L the transform size, the
 /// power of two at or above [`PitchTrack::span_frames`], W the integration
-/// window, 20 × 2^16 for ten exact searches and 950 × W for the
+/// window, 22 × 2^16 for eleven exact searches and 1000 × W for the
 /// correlation table, the exact depths and the refinement of dips. Every frame
 /// counts, silent or not.
 pub const MAX_PITCH_WORK: u64 = 1 << 37;
@@ -143,10 +144,13 @@ pub struct PitchTrack {
     pub sample_rate: u32,
     /// Frames in the input.
     pub input_frames: usize,
-    /// Frames each analysis frame reads: two periods of `min_hz`, and a few samples
-    /// for the margin below it. Every frame also reads 17 samples of the input on
-    /// each side of it, for interpolating them. A pitch describes
-    /// that span, so it lags the sound by up to that much and 17 samples.
+    /// Frames each analysis frame reads: the integration window (one period of
+    /// `min_hz` less a sample, rounded up, and at least 96 samples), the period
+    /// it is compared over, and a few samples for the margin below `min_hz`:
+    /// about two periods of `min_hz`, more for a high range (114 samples at 48 kHz
+    /// from 3 to 5 kHz). Every frame also reads 17 samples of the input on each
+    /// side of it, for interpolating them. A pitch describes that span, so it
+    /// lags the sound by up to that much and 17 samples.
     pub span_frames: usize,
     pub frames: Vec<PitchFrame>,
 }
@@ -831,24 +835,55 @@ impl Audio {
                 // its exact depth, past the margin that has it placed. When no dip
                 // passed, the deepest by the table not yet placed is, and is YIN's
                 // choice when it passes the threshold.
+                // How many periods the sound repeats at, when a deeper repeat
+                // set the period.
+                let mut repeat = None;
                 if let Some(c) = first {
                     // A loose threshold can pass a repeat of a strong harmonic's
                     // period that is no period of the sound (two periods of a
-                    // dominant third harmonic, 2/3 of the fundamental's). The
-                    // deepest dip by the table is placed, and taken instead when it
-                    // is at most half as deep and the chosen period is no whole
-                    // fraction of it, as a true period is of its repeats.
+                    // dominant third harmonic, 2/3 of the fundamental's). Of the dips
+                    // the chosen period is no whole fraction of, as a true period is
+                    // of its repeats, the deepest by the table is placed, and taken
+                    // instead when it passes at most half as deep.
                     let chosen = all[c];
-                    if let Some(i) = deepest(&all, &|i, _| i != c) {
-                        all[i] = place(all[i]);
-                        let d = all[i];
-                        let r = d.lag / chosen.lag;
-                        let whole = r.round() >= 1.0 && {
+                    // Whether `lag` is a whole number of chosen periods.
+                    let whole = |lag: f64| {
+                        let r = lag / chosen.lag;
+                        r.round() >= 1.0 && {
                             let q = r / r.round();
                             q.max(1.0 / q) < semitone
-                        };
-                        if d.depth < o.threshold && d.depth <= chosen.depth / 2.0 && !whole {
+                        }
+                    };
+                    if let Some(i) = deepest(&all, &|i, b| i != c && !whole(b.lag)) {
+                        all[i] = place(all[i]);
+                        let d = all[i];
+                        if d.depth < o.threshold && d.depth <= chosen.depth / 2.0 && !whole(d.lag) {
                             first = Some(i);
+                        }
+                    }
+                    // A dip that passes but is no exact period of the sound, as a
+                    // dominant harmonic's under a weak fundamental, is misplaced by
+                    // its search, which finds the least difference near it rather than
+                    // the harmonic's period. The deepest dip
+                    // at a whole number k ≥ 2 of the chosen periods is placed, and
+                    // when deeper, the chosen period is set to its k-th part.
+                    if let Some(c) = first {
+                        let chosen = all[c];
+                        let multiple = |lag: f64| {
+                            let r = lag / chosen.lag;
+                            (r.round() >= 2.0 && {
+                                let q = r / r.round();
+                                q.max(1.0 / q) < semitone
+                            })
+                            .then(|| r.round())
+                        };
+                        if let Some(i) = deepest(&all, &|_, b| multiple(b.lag).is_some()) {
+                            all[i] = place(all[i]);
+                            let d = all[i];
+                            if let Some(k) = multiple(d.lag).filter(|_| d.depth < chosen.depth) {
+                                all[c].lag = d.lag / k;
+                                repeat = Some(k);
+                            }
                         }
                     }
                 } else if let Some(i) = deepest(&all, &|i, _| !measured.contains(&i)) {
@@ -908,7 +943,10 @@ impl Audio {
                         Some(all[i]).filter(|b| in_range(b.lag) && octave_of(b, chosen.lag, k))
                     };
                     let below = octave(0.5, half.filter(|_| !promoted));
-                    let above = octave(2.0, None);
+                    // Twice the period is no octave of a sound that repeats at an
+                    // odd number of them (a dominant third harmonic's).
+                    let above =
+                        octave(2.0, None).filter(|_| repeat.is_none_or(|k: f64| k % 2.0 == 0.0));
                     frame.alternative = [below, above]
                         .into_iter()
                         .flatten()

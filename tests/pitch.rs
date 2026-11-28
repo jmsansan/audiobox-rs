@@ -330,10 +330,10 @@ fn bad_arguments_are_refused() {
     assert_eq!(error.code, ErrorCode::LimitExceeded);
     assert_eq!(error.message, "Too many pitch analysis frames");
     // The work limit, 2^37, at its edge: at 20 Hz a frame spans 4807 frames,
-    // integrates over 2399 and transforms 8192, so 37100 frames ×
-    // (8192 × (13 + 1) + 20 × 2^16 + 950 × 2399) fit and one more does not. The input
+    // integrates over 2399 and transforms 8192, so 34746 frames ×
+    // (8192 × (13 + 1) + 22 × 2^16 + 1000 × 2399) fit and one more does not. The input
     // is silent, so nothing is transformed.
-    for (frames, fits) in [(37100, true), (37101, false)] {
+    for (frames, fits) in [(34746, true), (34747, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 4806]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(20.0, 1000.0, 1));
         match fits {
@@ -342,9 +342,9 @@ fn bad_arguments_are_refused() {
         }
     }
     // A shorter frame: 100 Hz to 2 kHz spans 962 frames, integrates over 479 and
-    // transforms 1024, so 77341 frames × (1024 × (10 + 1) + 20 × 2^16 + 950 ×
+    // transforms 1024, so 71136 frames × (1024 × (10 + 1) + 22 × 2^16 + 1000 ×
     // 479) fit and one more does not.
-    for (frames, fits) in [(77341, true), (77342, false)] {
+    for (frames, fits) in [(71136, true), (71137, false)] {
         let long = Audio::new(vec![vec![0.0; frames + 961]], RATE).unwrap();
         let result = long.pitch_track(&PitchOptions::new(100.0, 2000.0, 1));
         match fits {
@@ -1417,19 +1417,24 @@ fn placed_pitches_rescued_depths_and_a_third_of_the_period() {
 
 #[test]
 fn a_dominant_third_harmonic_is_not_taken_at_a_repeat() {
-    // A weak 220 Hz under a strong third harmonic: two periods of the harmonic
-    // pass the default threshold, but they are no period of the sound.
-    let t = track(
-        tone(0.2, &[(1, 0.17), (3, 0.5)], |_| 220.0),
-        PitchOptions::new(100.0, 800.0, 480),
-    );
-    for frame in &t.frames {
-        if let Some(p) = frame.frequency_hz {
+    // A weak fundamental under a strong third harmonic: repeats of the harmonic
+    // pass the default threshold, but they are no period of the sound. Every
+    // frame has the fundamental, or the harmonic where it is in the range, and no
+    // alternative.
+    for f in [130.81, 196.0, 220.0, 261.63, 293.66, 329.63] {
+        let t = track(
+            tone(0.2, &[(1, 0.17), (3, 0.5)], |_| f),
+            PitchOptions::new(100.0, 800.0, 480),
+        );
+        for frame in &t.frames {
+            let p = frame
+                .frequency_hz
+                .unwrap_or_else(|| panic!("{f}: {frame:?}"));
             assert!(
-                cents(p, 220.0).abs() < 5.0 || cents(p, 660.0).abs() < 5.0,
-                "{frame:?}"
+                cents(p, f).abs() < 5.0 || cents(p, 3.0 * f).abs() < 5.0,
+                "{f}: {frame:?}"
             );
-            assert_eq!(frame.alternative, None, "{frame:?}");
+            assert_eq!(frame.alternative, None, "{f}: {frame:?}");
         }
     }
 }
