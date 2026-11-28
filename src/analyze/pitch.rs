@@ -31,6 +31,8 @@ const EXACT_WORK: u64 = 16 << 16;
 const WINDOW_WORK: u64 = 950;
 /// The most exact searches of a short period in one frame, within `EXACT_WORK`.
 const MAX_EXACT: usize = 4;
+/// The most periods a repeat is matched to a whole number of, within 3 %.
+const MAX_REPEATS: f64 = 32.0;
 /// How far above the threshold a short dip's table depth may be and still have
 /// its exact depth decide.
 const EXACT_MARGIN: f64 = 0.03;
@@ -563,10 +565,12 @@ impl Audio {
     /// `silence_db`: a DC offset or a level stuck at one value is silence.
     /// Otherwise YIN takes the first dip of its normalized difference, from the
     /// shortest period, whose bottom, measured exactly, is below `threshold` (or
-    /// the deepest by the table when none is; or the deepest when it passes at most
-    /// half as deep and the first is no whole fraction of its period), or a
-    /// quarter, a third or half its period when that, measured exactly, is below
-    /// it too. The frame is voiced when
+    /// the deepest by the table when none is), then checks it: a dip that passes
+    /// at most half as deep and of whose period it is no whole fraction is taken
+    /// instead, as a repeat of a harmonic that is no period of the sound; a deeper
+    /// whole repeat sets the period to its fraction, where that passes, or is taken
+    /// itself; and a quarter, a third or half the period is taken when it passes,
+    /// measured exactly (the guide has the details). The frame is voiced when
     /// that dip's period lies in the range (within 5 cents of an end, and then set
     /// to it): a tone outside the range has no pitch rather than one of its
     /// period's multiples, and so has a weak fundamental under a strong harmonic
@@ -845,14 +849,18 @@ impl Audio {
                     // of its repeats, the deepest by the table is placed, and taken
                     // instead when it passes at most half as deep.
                     let chosen = all[c];
-                    // Whether `lag` is a whole number of chosen periods, within a
-                    // tenth of one, however many: a semitone of a long repeat would
-                    // take in its neighbours (17 periods of a tone are 5.67 of a
-                    // three-period dip, within a semitone of 6).
-                    let whole = |lag: f64| {
-                        let r = lag / chosen.lag;
-                        r.round() >= 1.0 && (r - r.round()).abs() <= 0.1
+                    // How `lag` relates to the chosen period: `Some(Some(k))` for
+                    // about k whole periods, within 3 % (a misplaced period of a
+                    // dominant harmonic is off by about 0.5 %, its repeats with it),
+                    // `Some(None)` for no whole number, and `None` past 32 periods,
+                    // where neighbouring numbers are closer than that.
+                    let repeats = |lag: f64, of: f64| {
+                        let r = lag / of;
+                        let k = r.round();
+                        (k <= MAX_REPEATS)
+                            .then(|| (k >= 1.0 && (r / k - 1.0).abs() <= 0.03).then_some(k))
                     };
+                    let whole = |lag: f64| repeats(lag, chosen.lag) != Some(None);
                     // The shortest such dip the table puts at most half as deep,
                     // as YIN prefers the shortest period, or else the deepest.
                     let other = |i: usize, b: &Bottom| i != c && !whole(b.lag);
@@ -878,10 +886,8 @@ impl Audio {
                     // when deeper, the chosen period is set to its k-th part.
                     if let Some(c) = first {
                         let chosen = all[c];
-                        let multiple = |lag: f64| {
-                            let r = lag / chosen.lag;
-                            (r.round() >= 2.0 && (r - r.round()).abs() <= 0.1).then(|| r.round())
-                        };
+                        let multiple =
+                            |lag: f64| repeats(lag, chosen.lag).flatten().filter(|&k| k >= 2.0);
                         // The deepest by the table, the shortest of those within
                         // 0.01 of it, as the true repeats are about equally deep.
                         let candidate =

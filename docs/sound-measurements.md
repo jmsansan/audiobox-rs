@@ -198,8 +198,8 @@ fn melody(voice: &Audio) -> Result<()> {
   does, the deepest by the table not yet placed is, and is the choice if it
   passes: the table can put a narrow pulse's period so far above its exact depth
   that it is never placed. When one does, three checks follow, in this order.
-  - Of the dips the chosen period is no whole fraction of (within a tenth of a
-    period, however many), the shortest the table puts below the threshold and
+  - Of the dips the chosen period is no whole fraction of (within 3 %, up to 32
+    periods, beyond which a repeat is not matched), the shortest the table puts below the threshold and
     at most half as deep, or else the deepest, is placed, and is the choice when
     it passes at most half as deep: a
     loose threshold can pass a repeat of a strong harmonic that is no period of
@@ -282,8 +282,8 @@ Evaluation on the generated fixtures of `tests/pitch.rs`, free to share, at 48 k
 
 | Fixture | Settings | Voiced frames | Largest error |
 | --- | --- | --- | --- |
-| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | 0.0002, 0.0022 and 0.0021 cents |
-| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | 0.0001 and 0.0002 cents |
+| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | below 0.0003, 0.0022 and 0.0021 cents |
+| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | below 0.0002 and 0.0003 cents |
 | Glide 220 → 440 Hz in 1 s | 100 Hz–1 kHz, 10 ms hop | all | 5.0 cents from the pitch at the frame's middle |
 | 440 Hz with ±50 cents of vibrato at 5 Hz | 100 Hz–1 kHz, 5 ms hop | all | 6.4 cents, likewise |
 | White noise, 0.5 s | 60 Hz–2 kHz, 10 ms hop | none of 47 | — |

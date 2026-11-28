@@ -1471,3 +1471,27 @@ fn a_long_repeat_is_not_taken_for_a_whole_number_of_periods() {
         assert!(cents(p, f).abs() < 5.0, "{frame:?}");
     }
 }
+
+#[test]
+fn notes_under_a_dominant_third_harmonic_over_a_wide_range() {
+    // Across the range, a weak fundamental under a strong third harmonic gives
+    // the note or its harmonic, never a long repeat.
+    for f in [65.41, 110.0, 220.0, 440.0, 880.0, 1108.73] {
+        let t = track(
+            tone(0.2, &[(1, 0.135), (3, 0.5)], |_| f),
+            PitchOptions::new(60.0, 2000.0, 480),
+        );
+        for frame in &t.frames {
+            // With the harmonic above the range, a frame may have no pitch, as
+            // documented for a strong harmonic above `max_hz`.
+            let Some(p) = frame.frequency_hz else {
+                assert!(3.0 * f > 2000.0, "{f}: {frame:?}");
+                continue;
+            };
+            assert!(
+                cents(p, f).abs() < 5.0 || cents(p, 3.0 * f).abs() < 5.0,
+                "{f}: {frame:?}"
+            );
+        }
+    }
+}
