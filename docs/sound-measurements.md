@@ -118,8 +118,193 @@ the result is `LimitExceeded`. Both count every frame, silent or not, before any
 is measured; ten minutes of 48 kHz stereo with 2048-sample frames every 1024 is
 about 1.3 billion. Silent frames are not transformed. The work is a scan of the
 samples plus O(frames × channels × fft_size × log fft_size); storage is
-O(fft_size) plus one entry per frame. An empty input has no frames. The FFT uses the platform's math, so these numbers are for reports
-and are not bit-identical across hosts.
+O(fft_size) plus one entry per frame. An empty input has no frames. The FFT uses
+the platform's math, so these numbers are for reports and are not bit-identical
+across hosts.
+
+## Pitch track
+
+`Audio::pitch_track` follows the pitch of one voice by the YIN method (de
+Cheveigné and Kawahara, 2002): per analysis frame, whether the sound is voiced,
+its pitch, how periodic it is, and the best other period.
+
+```rust
+use audiobox::analyze::{PitchOptions, PitchState};
+use audiobox::{Audio, Result};
+
+fn melody(voice: &Audio) -> Result<()> {
+    // 60 Hz to 1.5 kHz, a frame every 10 ms at 48 kHz.
+    let track = voice.pitch_track(&PitchOptions::new(60.0, 1500.0, 480))?;
+    for frame in &track.frames {
+        if frame.state == PitchState::Voiced {
+            println!("{} {:?}", frame.start_frame, frame.frequency_hz);
+        }
+    }
+    Ok(())
+}
+```
+
+- **Frames.** Frame `i` starts at input frame `i × hop` and reads
+  `PitchTrack::span_frames`: an integration window of one period of `min_hz`
+  less a sample, rounded up (`ceil(sample_rate / min_hz) − 1`, 799 at 48 kHz and
+  60 Hz), and at least 96 samples, so that a narrow range of high pitches still
+  integrates over several periods, compared with the samples up to one period later and a
+  few more, for the margin below `min_hz`. Every frame also reads 17 samples of
+  the input on each side of the span, for interpolating between samples. A pitch
+  describes that span and those samples, so it
+  lags the sound by up to that much: at 60 Hz, 33 ms and 17 samples. Only whole frames are
+  measured; an input shorter than one frame is a single frame, padded with the
+  mean of what it holds, so that a DC offset makes no step there. The padding
+  still enters its comparisons, so such a clip is measured roughly: an 18 ms
+  220 Hz sine, tracked from 60 Hz, errs by up to 15 cents with its phase (and so
+  can fall past a range end close to it), while from 25 ms on it is exact. Give
+  a short clip a higher `min_hz`, which shortens the frame.
+- **States.** `Silent` when the RMS of the frame's integration window, over the
+  samples the input holds (not the padding of a short input) and with their
+  mean removed, is at or below `silence_db` (−60 dBFS by default): a DC offset or
+  a level stuck at one value is silence. Otherwise YIN takes the first dip of its
+  normalized difference, from the shortest period, whose refined bottom is below
+  `threshold` (0.15 by default). `Voiced` when that dip's period lies in the
+  range: the pitch from `min_hz` to `max_hz`, the ends included. A tone outside
+  the range has no pitch, rather than the nearest one in it or one of its
+  period's multiples. So a weak fundamental in the range under a strong harmonic
+  above `max_hz` has no pitch either: a ceiling above the harmonic gives the
+  harmonic as the pitch, and, when the harmonic is the second, the fundamental as
+  the alternative (only the octave is offered, so a dominant third harmonic that
+  passes gives its own pitch and no alternative). A note below `min_hz` under a
+  strong harmonic in the range is the converse: its period lies past the lags
+  searched, so nothing corrects the harmonic's dip, which is no exact period of
+  the sound, and the pitch is that harmonic, measured roughly (an E2 at 82.41 Hz
+  under a strong second harmonic, from 150 Hz up, reads from 157 to 174 Hz). Set
+  `min_hz` below the lowest note. `Unvoiced`
+  otherwise, as noise, a chord or a transition. Only voiced frames have a pitch;
+  nothing is guessed for the others.
+- **Pitch.** That dip's period, refined between samples. Dips are measured from
+  a table of the window's correlations at whole lags, with the window's mean
+  removed (missing context takes that mean, or, for an input shorter than a
+  frame, the mean of all it holds, as its padding does): the difference over the whole
+  window at a fractional lag is its correlation term interpolated from the
+  table by a 32-tap Kaiser-windowed sinc whose taps sum to 1 (the correlation
+  of the window with a band-limited sound is band-limited too, and a DC offset
+  cancels), and its energy term linearly, which errs by about 1 / window of it.
+  - A period of 48 samples or more (up to 1 kHz at 48 kHz) keeps the bottom of
+    the parabola through the raw difference function, which is symmetric about
+    a whole period, unlike the normalized one; when the parabola puts it within
+    0.3 of the threshold, its depth is read from the table, over the whole
+    window, so a sound that changes within the window, as an attack, is judged
+    by all of it.
+  - A parabola misjudges shorter periods, in place and in depth, so every dip of
+    one (from 2 samples), in the range or above it, is moved to the table's
+    minimum and measured there.
+  - In order from the shortest lag, dips of any period whose table or parabola
+    depth is below the threshold plus 0.03 (well below it included) are placed,
+    and the threshold decides on that: the first that passes is taken, after at
+    most four placed. Placing a dip locates it exactly, by the
+    difference over four periods (64 to 384 samples) mid-window with the signal
+    itself interpolated by the same sinc, and measures it exactly, by that
+    difference over the whole window, its first samples included, both there and
+    at its own place: the deeper is kept, so that a search biased for a dip that
+    is no exact period never makes it shallower. The table's depth is too coarse
+    for a strict threshold.
+  The first dip whose depth passes the threshold is YIN's choice. When none
+  does, the deepest by the table not yet placed is, and is the choice if it
+  passes: the table can put a narrow pulse's period so far above its exact depth
+  that it is never placed, and then only the third check below follows. When
+  one passes in order, three checks follow, in this order.
+  - Of the dips the chosen period is no whole fraction of (within 3 %, up to 32
+    periods, beyond which a repeat is not matched), the shortest the table puts below the threshold and
+    at most half as deep, or else the deepest, is placed, and is the choice when
+    it passes at most half as deep: a
+    loose threshold can pass a repeat of a strong harmonic that is no period of
+    the sound (twice the period of a dominant third harmonic, 2/3 of the
+    fundamental's, under a weak 220 Hz), while a true period is a whole fraction
+    of its repeats.
+  - The deepest dip at a whole number k ≥ 2 of the chosen periods (the shortest
+    of those within 0.01 of the deepest by the table) is placed.
+    When it is deeper, the chosen period is set to its k-th part, with the depth
+    measured exactly there, if that passes; if it does not, the chosen dip passed
+    only where its own search misplaced it (a dominant harmonic's dip is no
+    exact period of the sound: by 30 cents for the third harmonic of a weak
+    130.81 Hz), and the repeat is the choice when it passes at most half as deep (a
+    repeat about as deep, as in noise, is no sign of that). When the period is
+    set from an odd k, twice it is no other octave, and is not offered.
+  - A quarter, a third and half the chosen period, where a dip lies within a
+    semitone of each, are measured exactly at that fraction, where a true
+    period of the sound lies, and the first that passes, from the shortest, is
+    the choice instead, so that a repeat of the period is not taken for it.
+
+  If the chosen period is outside the range,
+  the frame has no pitch. In a sweep of 16, 44.1 and 48 kHz, five ranges,
+  thresholds of 0.15, 0.02 and 0.01 and six spectra (sines, 3 and 10 harmonics,
+  sawtooths and 5 % pulses up to 0.45 × the sample rate, 2 % pulses of 20
+  harmonics), every frame
+  was within 0.13 cents. Strong content within a tenth of the Nyquist frequency,
+  which no interpolation follows, can still shift it. An estimate within 5 cents past an end of the range is
+  set to that end. `max_hz` is at most `sample_rate / MIN_PITCH_LAG`, so that a
+  pitch spans at least 8 samples (6 kHz at 48 kHz). **Confidence** is 1 minus
+  the normalized difference at the refined bottom, from 0 to 1: of the pitch's
+  dip for a voiced frame, of the deepest dip in the range for an unvoiced one (0
+  without one, as for a tone below the range); 0 when silent.
+- **Alternative.** For a voiced frame, the other octave: of the dips in the
+  range within a semitone of half or twice the pitch's period, refined as any
+  dip is, the deepest of each octave by the table is located exactly and
+  measured over the whole window with the signal interpolated, there and at its
+  own place, the deeper kept (one search and two exact depths an octave, however
+  many dips the bands hold), so that it compares with the pitch like with like;
+  one that its exact place puts outside the range is not offered. A
+  sound with a weak fundamental and a strong octave has both
+  octaves as dips, so the pitch and the alternative are the two candidates:
+  when their confidences are close, the octave is ambiguous, and the caller
+  decides. Half the period counts only with a confidence above 0.5. Any
+  periodic sound also repeats at twice its period, so that dip counts only when
+  deeper than the pitch by more than 0.01 and the parabola's uncertainty (how
+  much it lowered either depth): a clean tone has no rival.
+  Other periods, such as a fifth's, are not offered.
+- **Smoothing.** `median` (odd, 1 to 15) replaces each voiced pitch with the median
+  of the voiced pitches within that many frames; silent and unvoiced frames stay
+  without one. It reads up to `median / 2` frames ahead, which adds that many hops
+  to the latency, and it changes the pitch only: confidence and alternative still
+  describe the frame's own estimate. `PitchTrack::median_frequency` gives the
+  median pitch of a range.
+- **Channels.** One channel by index, or the mean of all channels.
+
+It is a tool for one voice, not melody extraction: in a chord it finds the period
+the notes repeat at together (a fifth on 220 and 330 Hz gives 110 Hz), or a lower
+confidence when they share none, and it does not choose a part in a mix. Note
+names and quantization are the caller's. Like any YIN tracker, it can take a
+period that only a sound's strongest harmonics repeat at when they outweigh a
+weak fundamental: with the 6th and 7th harmonics 4 to 5 dB above it, a low note
+can be read at 7/6 of its pitch, and a note whose 6th harmonic dominates at 6/5.
+
+Bad options, a missing channel, a range outside the input and non-finite samples
+return `InvalidArgument`. `min_hz` is at least `sample_rate / MAX_PITCH_LAG`
+(8192) and `max_hz` at most `sample_rate / MIN_PITCH_LAG` (8). The default
+`Limits` apply, plus at most `MAX_PITCH_FRAMES` (1,048,576) frames and
+`MAX_PITCH_WORK` (2³⁷, a work estimate of frames × (L × (log₂ L + 1) + 16 × 2¹⁶ +
+950 × W), with L the power of two at or above the frame's span, W the
+integration window, 16 × 2¹⁶ for eight exact searches and 950 × W
+for the correlation table, the exact depths and the refinement of dips),
+counted before any frame is measured, or `LimitExceeded`. Ten minutes at
+48 kHz from 60 Hz to 2 kHz every 10 ms is about 110 billion (about 19 s here for
+a high-pitched sound). Several channels
+are mixed once, into one buffer of the input's length. Silent frames skip the
+transforms. The FFT uses the platform's math, so pitches are for reports and
+not bit-identical across hosts; the tests' tolerances (5 cents for steady
+tones, 15 for glides and vibrato) leave room for that.
+
+Evaluation on the generated fixtures of `tests/pitch.rs`, free to share, at 48 kHz:
+
+| Fixture | Settings | Voiced frames | Largest error |
+| --- | --- | --- | --- |
+| Sines at 82.41, 440 and 1760 Hz, 1 s | 60 Hz–2 kHz, 10 ms hop | all | below 0.0003, 0.0022 and 0.0021 cents |
+| Sawtooth, 30 harmonics, at 147 and 523.25 Hz | 60 Hz–2 kHz, 10 ms hop | all | below 0.0002 and 0.0003 cents |
+| Glide 220 → 440 Hz in 1 s | 100 Hz–1 kHz, 10 ms hop | all | 5.0 cents from the pitch at the frame's middle |
+| 440 Hz with ±50 cents of vibrato at 5 Hz | 100 Hz–1 kHz, 5 ms hop | all | 6.4 cents, likewise |
+| White noise, 0.5 s | 60 Hz–2 kHz, 10 ms hop | none of 47 | — |
+| Tritone (220 Hz and 220 × √2 Hz) | 60 Hz–2 kHz, 10 ms hop | mean confidence 0.90, against 1.00 for a sine | — |
+
+A wider range lengthens the frame, which averages more of a moving pitch: the
+same vibrato from 60 Hz to 2 kHz, every 10 ms, errs by up to 11.5 cents.
 
 [`Envelope`]: https://docs.rs/audiobox/latest/audiobox/analyze/struct.Envelope.html
 [`analyze::spectrum`]: https://docs.rs/audiobox/latest/audiobox/analyze/fn.spectrum.html
