@@ -33,7 +33,7 @@ your own audio files the same way.
 
 ```toml
 [dependencies]
-audiobox = "0.6"
+audiobox = "0.7"
 ```
 
 Rust 1.85 or newer. Optional features add modules, never dependencies, so you compile
@@ -51,7 +51,7 @@ only what you use:
 
 ```toml
 [dependencies]
-audiobox = { version = "0.6", features = ["mixer", "synth", "sfx"] }
+audiobox = { version = "0.7", features = ["mixer", "synth", "sfx"] }
 ```
 
 ## Examples

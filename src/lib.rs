@@ -43,7 +43,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! audiobox = { version = "0.6", features = ["mixer", "synth", "sfx"] }
+//! audiobox = { version = "0.7", features = ["mixer", "synth", "sfx"] }
 //! ```
 //!
 //! # Determinism
