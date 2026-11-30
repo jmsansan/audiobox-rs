@@ -1484,7 +1484,7 @@ cargo run --example colour_effects --features mixer -- colour-effects.wav
 
 ## Development and releases
 
-CI runs these checks on every pull request and on `main`, on Linux, macOS and Windows.
+CI runs these checks on every pull request and on `main`, on Linux.
 To run them locally:
 
 ```sh
