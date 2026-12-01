@@ -520,10 +520,10 @@ impl Onsets {
         let in_range = |bpm: f64| bpm >= o.min_bpm * 0.97 && bpm <= o.max_bpm * 1.03;
         let mut found: Vec<TempoCandidate> = Vec::new();
         let add = |found: &mut Vec<TempoCandidate>, period: f64| {
-            if let Some(c) = fit(&times, &weights, period, rate)
-                && in_range(c.bpm)
-                && !found.iter().any(|f| (f.bpm / c.bpm - 1.0).abs() < 0.03)
-            {
+            let fitted = fit(&times, &weights, period, rate);
+            if let Some(c) = fitted.filter(|c| {
+                in_range(c.bpm) && !found.iter().any(|f| (f.bpm / c.bpm - 1.0).abs() < 0.03)
+            }) {
                 found.push(c);
             }
         };
