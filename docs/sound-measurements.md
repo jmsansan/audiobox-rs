@@ -452,5 +452,78 @@ counted before any frame is measured, or `LimitExceeded`. A channel's frame at
 one level adds no energy and is not transformed. The FFT uses the platform's math, so shares are for reports and
 not bit-identical across hosts.
 
+## Spectral overlap of two signals
+
+`Audio::spectral_overlap(&other, &OverlapOptions::new(fft_size, hop))` shows where
+two aligned signals, such as two stems of one song, carry energy in the same band
+at the same time. It is an overlap indicator: it says where to listen for a clash
+between two parts in one register. It is not a psychoacoustic masking threshold. It
+ignores how masking spreads across bands and in time, and it ignores loudness.
+
+```rust
+use audiobox::analyze::OverlapOptions;
+
+// `bass` and `pad`: two stems of one song, aligned, at one rate.
+let overlap = bass.spectral_overlap(&pad, &OverlapOptions::new(4096, 2048))?;
+for band in overlap.summary(0..overlap.input_frames)? {
+    if band.both_active > 0 {
+        println!(
+            "{:.0}-{:.0} Hz: both in {} of {} frames, overlap {:.2}",
+            band.band.lower_hz,
+            band.band.upper_hz,
+            band.both_active,
+            band.frames,
+            band.energy_overlap.unwrap(),
+        );
+    }
+}
+```
+
+**Settings.**
+
+- **Frames.** Analysis frames are `fft_size` samples long (a power of two from 16 to 1048576), `hop` frames apart. They are Hann-windowed and transformed as `spectral_timeline` does.
+- **Shared length.** Only whole frames of the length the two signals share are measured. An input shorter than one frame is one zero-padded frame, and an empty one has no frames.
+- **Bands.** By default there are 24 bands (1 to 64) from 40 Hz to 16 kHz, equally spaced in ERB number: `21.4 log10(1 + 0.00437 f)`, after Glasberg and Moore. An upper edge above the Nyquist frequency is lowered to it.
+  - Each band's lower edge is included and its upper edge excluded, except in the highest band.
+  - A band narrower than one bin has none (`bins == 0`) and never has a result.
+  - A band's energy is the sum of its bins' squared tone-amplitude magnitudes. In dB, a sine of amplitude 1 whose energy falls in one band reads about 0 dB.
+- **Channels.** By default each signal is its mid signal: the mean of its channels, sample by sample. `channel: Some(i)` measures channel `i` of both instead.
+
+**Gates.**
+
+- A frame whose RMS is at or below `silence_db` (default −80 dBFS) is silent in that signal.
+- Otherwise, a band of the frame is active in a signal when its energy is within `floor_db` (default −60 dB) of that signal's most energetic band in any frame.
+
+**Results.**
+
+- **Per cell.** For each frame and band, `OverlapCell` gives each signal's level in dB when the band is active in it, and `None` when it is not. Where the band is active in both, `overlap` is the lower energy over the higher: 1 for equal energy, 0.1 when one signal is 10 dB above the other.
+- **Per range.** `summary(range)` gives one `OverlapSummary` per band for the frames that start in `range`, with:
+  - how many frames the band is active in for each signal, and in both;
+  - the mean overlap of the frames active in both;
+  - `energy_overlap`: the sum of the lower energies over the sum of the higher ones, so that loud frames weigh more.
+  - Without a frame active in both, the means are `None`.
+
+**Tested behaviour.** In the tests:
+
+- a 110 Hz tone and a 5 kHz tone share no band;
+- two signals that share one tone at the same level overlap by 1 in that tone's band, within 0.001, and nowhere else;
+- the same tone 20 dB quieter in B overlaps by 0.01;
+- a signal against itself overlaps by exactly 1 wherever it sounds;
+- a tone panned hard left overlaps a centred one on channel 0 and in the mid signal, but not on channel 1.
+
+**Errors and limits.**
+
+- These return `InvalidArgument`:
+  - signals at two rates;
+  - a hop of 0;
+  - bands out of range;
+  - band edges that are not 0 < `min_hz` < `max_hz`;
+  - a floor above 0 dB;
+  - a level that is not finite;
+  - a channel missing from either signal;
+  - non-finite samples.
+- The default `Limits` apply to both signals. On top of them there are at most `MAX_OVERLAP_CELLS` (2²²) frames × bands and at most `MAX_OVERLAP_WORK` (2³², frames × 2 × `fft_size` × log₂ `fft_size`). Both are counted before any frame is measured, or the call returns `LimitExceeded`.
+- The FFT uses the platform's math, so values are for reports and are not bit-identical across hosts.
+
 [`Envelope`]: https://docs.rs/audiobox/latest/audiobox/analyze/struct.Envelope.html
 [`analyze::spectrum`]: https://docs.rs/audiobox/latest/audiobox/analyze/fn.spectrum.html
