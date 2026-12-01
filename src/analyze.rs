@@ -2,6 +2,7 @@
 mod envelope;
 mod harmonic;
 mod measurements;
+mod overlap;
 mod pitch;
 mod spectral;
 use crate::{Audio, Error, Result};
@@ -15,6 +16,10 @@ pub use harmonic::{
 pub use measurements::{
     BoundaryMeasurement, BoundarySamples, ChannelStep, MAX_MEASUREMENT_BOUNDARIES,
     MeasurementBoundary, StereoMeasurements, ThresholdSilence, dc_mean, stereo_measurements,
+};
+pub use overlap::{
+    MAX_OVERLAP_BANDS, MAX_OVERLAP_CELLS, MAX_OVERLAP_WORK, OverlapBand, OverlapCell,
+    OverlapOptions, OverlapSummary, SpectralOverlap,
 };
 pub use pitch::{
     MAX_PITCH_FRAMES, MAX_PITCH_LAG, MAX_PITCH_MEDIAN, MAX_PITCH_WORK, MIN_PITCH_LAG,

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Audio::spectral_overlap` (#125) shows where two aligned signals carry energy in
+  the same band at the same time: per Hann-windowed frame and per band, 24 by
+  default from 40 Hz to 16 kHz equally spaced in ERB number, each signal's level
+  where the band is active within a floor of its loudest band, and the lower
+  energy over the higher where both are. `SpectralOverlap::summary` gives per band
+  the frames active in each and in both, the mean overlap and an energy-weighted
+  one over a range. On the mid signal or one channel; bounded by
+  `MAX_OVERLAP_CELLS` and `MAX_OVERLAP_WORK`. An indicator of where to listen for
+  a clash, documented as such, not a masking model.
+
 ## 0.7.0 — 2026-11-29
 
 ### Added
