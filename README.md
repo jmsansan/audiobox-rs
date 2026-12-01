@@ -438,7 +438,10 @@ and silent frames, a confidence and the other octave's candidate.
 `Audio::harmonic_energy` gives the shares of energy at a fundamental's harmonics
 and elsewhere, such as aliasing or bell-like partials.
 `Audio::spectral_overlap` shows, per band and frame, where two aligned signals carry
-energy at once: an indicator of where two parts may clash, not a masking model. See
+energy at once: an indicator of where two parts may clash, not a masking model.
+`Audio::onsets` finds where sounds start, placed to a few frames, and
+`Onsets::tempo` proposes tempos with the evidence for each, half and double time
+included: estimates to check, not a song's grid. See
 [measurements of a sound](docs/sound-measurements.md).
 
 `read_audio_file` accepts regular files with a 512 MiB encoded-byte cap, in

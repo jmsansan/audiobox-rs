@@ -2,6 +2,7 @@
 mod envelope;
 mod harmonic;
 mod measurements;
+mod onset;
 mod overlap;
 mod pitch;
 mod spectral;
@@ -16,6 +17,10 @@ pub use harmonic::{
 pub use measurements::{
     BoundaryMeasurement, BoundarySamples, ChannelStep, MAX_MEASUREMENT_BOUNDARIES,
     MeasurementBoundary, StereoMeasurements, ThresholdSilence, dc_mean, stereo_measurements,
+};
+pub use onset::{
+    MAX_ONSET_FRAMES, MAX_ONSET_WORK, MAX_TEMPO_CANDIDATES, MAX_TEMPO_WORK, Onset, OnsetOptions,
+    Onsets, Tempo, TempoCandidate, TempoOptions, TempoRelation, TempoState,
 };
 pub use overlap::{
     MAX_OVERLAP_BANDS, MAX_OVERLAP_CELLS, MAX_OVERLAP_WORK, OverlapBand, OverlapCell,
