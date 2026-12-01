@@ -4,6 +4,17 @@
 
 ### Added
 
+- `Audio::onsets` (#76) finds onsets from the rise of the log-compressed
+  spectrum, each with its strength, its analysis frame and a place in the input
+  refined to blocks of `hop / 8` frames; a click is placed on its own frame.
+  `Onsets::tempo` proposes tempo candidates from the autocorrelation of the onset
+  strength, each refined against the onsets and given its share of onset strength
+  on the grid, its share of beats with an onset and their product as confidence.
+  Half and double time are tried and marked; silence and too few onsets are
+  explicit states with no candidate. Bounded by `MAX_ONSET_FRAMES`,
+  `MAX_ONSET_WORK` and `MAX_TEMPO_WORK`. `docs/sound-measurements.md` records the
+  synthetic evaluation, its errors and its failure modes.
+
 - `Audio::spectral_overlap` (#125) shows where two aligned signals carry energy in
   the same band at the same time: per Hann-windowed frame and per band, 24 by
   default from 40 Hz to 16 kHz equally spaced in ERB number, each signal's level

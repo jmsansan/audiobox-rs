@@ -525,5 +525,111 @@ for band in overlap.summary(0..overlap.input_frames)? {
 - The default `Limits` apply to both signals. On top of them there are at most `MAX_OVERLAP_CELLS` (2²²) frames × bands and at most `MAX_OVERLAP_WORK` (2³², frames × 2 × `fft_size` × log₂ `fft_size`). Both are counted before any frame is measured, or the call returns `LimitExceeded`.
 - The FFT uses the platform's math, so values are for reports and are not bit-identical across hosts.
 
+## Onsets and tempo candidates
+
+`Audio::onsets(&OnsetOptions::new(fft_size, hop))` finds where sounds start, and
+`Onsets::tempo(&TempoOptions::default())` proposes tempos that those starts follow.
+Both report evidence: each onset has a strength, and each tempo comes with how well
+it fits the onsets. A tempo here is an estimate to check, not a song's grid. The
+caller decides which candidate, if any, to use.
+
+```rust
+use audiobox::analyze::{OnsetOptions, TempoOptions, TempoState};
+
+let onsets = drums.onsets(&OnsetOptions::new(2048, 512))?;
+let seconds: Vec<f64> = onsets
+    .onsets
+    .iter()
+    .map(|o| o.frame as f64 / f64::from(onsets.sample_rate))
+    .collect();
+let tempo = onsets.tempo(&TempoOptions::default())?;
+if tempo.state == TempoState::Estimated {
+    for c in &tempo.candidates {
+        // For example: 120.00 BPM, confidence 1.00 (First); 60.00, 0.50 (Half).
+        println!("{:.2} BPM, confidence {:.2} ({:?})", c.bpm, c.confidence, c.relation);
+    }
+}
+```
+
+**Coordinates.**
+
+- Positions are input frames from the start of the input; the input is the whole signal. Divide by `sample_rate` for seconds.
+- Analysis frame `i` is centred on input frame `i * hop`, with the input zero-padded at both ends. So `strength` has `ceil(frames / hop)` values.
+- `Onset::peak` is the analysis frame of the strength peak. `Onset::frame` places the onset more finely, in blocks of `refine_frames` (`hop / 8`, at least 1).
+- A tempo's beats fall at `first_beat + k * period`, in input frames and fractions of them.
+
+**Onsets.**
+
+- **Strength.** Each frame is Hann-windowed and transformed as `spectral_timeline` does. Its strength is the sum, over bins, of the rise of `ln(1 + 100 m)` since the previous frame, where `m` is a bin's tone-amplitude magnitude. Strengths are divided by the largest, so 1 is the strongest frame.
+  - Frames at or below `silence_db` (default −80 dBFS) have no strength.
+  - Frames whose window reaches past the end of the input have none either. The zeros after the end would otherwise read as a change of spectrum. So an onset in the last half frame is not found.
+- **Picking.** A frame is an onset when its strength:
+  - is the largest within half of `min_interval_s` (default 50 ms, at least one frame);
+  - is at least `threshold` (default 0.05);
+  - is at least `delta` (default 0.05) above the mean of the 0.1 s around it;
+  - comes at least `min_interval_s` after the previous onset.
+- **Placing.** Within half a frame of the peak, and after the previous onset, the energy over `refine_frames` samples is followed to its largest rise above its least so far. The onset is the first frame of that rise past a tenth of the way up. A click is placed on its own frame. The tail of an earlier sound does not count as part of the rise.
+- **Channels.** By default the signal is the mid signal: the mean of the channels, sample by sample. `channel: Some(i)` uses channel `i` instead.
+
+**Tempo.**
+
+- **Candidates.** Candidate periods are the peaks of the autocorrelation of the onset strength, less its mean, between the lags of `max_bpm` and `min_bpm` (default 60 to 200). Each lag is refined by a parabola.
+- **Refining.** Each period is refined against the onsets:
+  - first, within 3%, to where the onsets' phases agree most at the period and its first four harmonics;
+  - then by a least-squares line through the onsets within a tenth of a period of a beat.
+  - The grid's phase is the one, of the onsets' mean angle and of the first 32 onsets, that puts the most onset strength near a beat.
+- **Evidence.** Each candidate has:
+  - `onset_fit`: the share of onset strength within a tenth of a period of a beat;
+  - `beat_support`: the share of the grid's beats, from the first onset to the last, that have an onset;
+  - `confidence`: `onset_fit × beat_support`.
+- **Half and double time.** Half and double the first candidate's tempo are always tried when they lie in the range. `relation` marks them `Half` or `Double`, within 3%. A half-time grid misses half the onsets, and half the beats of a double-time grid are empty, so both score lower than the tempo the onsets follow. The scores still say how close the alternatives are: with loud kicks on the beat and quiet hats between them, the half-time grid has most of the strength.
+- **Order.** Candidates come most confident first, equal confidences faster first, at most `max_candidates` (default 5, at most 16).
+- **No result.** `TempoState::Silent` when every frame is silent. `Insufficient` when there are fewer onsets than `min_onsets` (default 4) or no periodicity in the range. In both cases there are no candidates.
+
+**Evaluation.** These synthetic signals are in the tests, at 48 kHz with
+`OnsetOptions::new(2048, 512)` and the default tempo options. The figures are the
+measured errors; they are not a claim about beat tracking on real music.
+
+| Signal | Onsets found | Largest onset error | Tempo found | Confidence |
+| --- | --- | --- | --- | --- |
+| Clicks at 71.3, 97.25, 120, 133.7 and 174.9 BPM, 20 s | all | 0 frames | each within 0.001 BPM | 1.00 |
+| Synthetic drums (falling sine and noise burst) at the same tempos | all | 39 frames (0.8 ms) | each within 0.001 BPM | 1.00 |
+| A loud beat and three 18 dB quieter, offset by a third of a beat, 90 BPM | all | 0 frames | 90 BPM, first beat within 2 frames | 1.00 |
+| Kicks at 100 BPM and quieter hats between them, range 60 to 240 | all | 0 frames | 200 BPM; 100 as `Half`, onset fit 0.6 to 0.9 | 1.00 |
+| Kicks alone at 100 BPM, range 60 to 240 | all | 0 frames | 100 BPM; 200 as `Double`, beat support 0.5 | 1.00 |
+| A steady tone starting at 0.42 s | 1 | within 64 frames | — | — |
+| Silence, or clicks below −80 dBFS | none | — | `Silent` | — |
+| Two clicks | 2 | — | `Insufficient` | — |
+
+**Failure modes.**
+
+- **Changing tempo.** Clicks speeding up from 100 to 120 BPM over 20 s give a first candidate of about 115 BPM with confidence 0.28. The low confidence is the sign that one grid does not fit.
+- **Swing.** Swung eighths at 100 BPM (2:1) give 100 BPM with confidence 0.5. The off-beat eighths fall off every straight grid.
+- **Noise.** Ten seconds of white noise give a couple of onsets and `Insufficient`.
+
+**Cost.**
+
+- `onsets` runs in O(frames × `fft_size` log `fft_size`). Besides the mid signal (4 bytes per input frame), it keeps one energy prefix sum per input frame (8 bytes) and one strength per analysis frame (8 bytes).
+- `tempo` runs in O(analysis frames × lags) for the autocorrelation, plus O(candidates × periods tried × onsets) for the refinement.
+- Ten minutes of mono drums at 48 kHz took 3.7 s for `onsets` and 0.23 s for `tempo`, in a release build on one desktop core.
+
+**Stability.** The FFT, logarithms and phases use the platform's math, so
+strengths, tempos and confidences are tolerance-stable rather than bit-identical
+across hosts. An onset frame can move only where a strength lies near a threshold
+or two block energies tie. On one host, results repeat exactly.
+
+**Errors and limits.**
+
+- These return `InvalidArgument`:
+  - an FFT size that is not a power of two from 16 to 1048576;
+  - a hop of 0 or above the FFT size;
+  - a silence level that is not finite;
+  - a threshold or delta outside 0 to 1;
+  - an interval that is not finite or is below 0;
+  - a missing channel;
+  - a tempo range that is not 0 < `min_bpm` < `max_bpm`, finite;
+  - candidates outside 1 to 16, or `min_onsets` below 2.
+- The default `Limits` apply. On top of them, `onsets` allows at most `MAX_ONSET_FRAMES` (2²²) analysis frames and `MAX_ONSET_WORK` (2³², frames × `fft_size` × log₂ `fft_size`). `tempo` allows at most `MAX_TEMPO_WORK` (2³²) as an estimate of its search. Each is counted before any work, or the call returns `LimitExceeded`.
+
 [`Envelope`]: https://docs.rs/audiobox/latest/audiobox/analyze/struct.Envelope.html
 [`analyze::spectrum`]: https://docs.rs/audiobox/latest/audiobox/analyze/fn.spectrum.html
