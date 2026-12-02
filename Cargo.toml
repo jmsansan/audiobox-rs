@@ -137,6 +137,10 @@ name = "voices"
 required-features = ["voice"]
 
 [[example]]
+name = "vocoder_study"
+required-features = ["voice"]
+
+[[example]]
 name = "voice_music"
 required-features = ["voice"]
 
