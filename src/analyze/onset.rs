@@ -193,7 +193,7 @@ impl Audio {
     /// first frame of that rise past a tenth of the way up.
     ///
     /// It runs in O(frames × fft_size log fft_size) and keeps one strength per
-    /// analysis frame and one prefix sum per input frame. The FFT uses the platform's
+    /// analysis frame; energies are summed locally. The FFT uses the platform's
     /// math, so strengths are for reports, not bit-identical across hosts; onset
     /// frames are stable where strengths are not near a threshold.
     ///
@@ -278,15 +278,14 @@ impl Audio {
         signal.extend(
             (0..n).map(|i| (channels.iter().map(|c| f64::from(c[i])).sum::<f64>() / k) as f32),
         );
-        // Energy prefix sums, to place onsets and gate silent frames.
-        let mut energy: Vec<f64> = reserve(n + 1)?;
-        energy.push(0.0);
-        let mut total = 0.0;
-        for &s in &signal {
-            total += f64::from(s) * f64::from(s);
-            energy.push(total);
-        }
-        let between = |a: usize, b: usize| (energy[b] - energy[a]).max(0.0);
+        // Energies are summed locally: a running sum over the whole input would lose a
+        // quiet sound after a loud one to rounding.
+        let between = |a: usize, b: usize| -> f64 {
+            signal[a..b]
+                .iter()
+                .map(|&s| f64::from(s) * f64::from(s))
+                .sum()
+        };
 
         let (window, sum) = super::hann(o.fft_size);
         let mut real = vec![0.0; o.fft_size];
@@ -331,8 +330,19 @@ impl Audio {
 
         // Picking: the largest nearby, above the threshold and the local mean.
         let frames_of = |seconds: f64| ((seconds * rate / o.hop as f64).round() as usize).max(1);
-        let (around, mean_around) = (frames_of(o.min_interval_s / 2.0), frames_of(0.05));
-        let min_interval = (o.min_interval_s * rate).round() as usize;
+        // Clamped to the analysis length, so that a long interval cannot overflow.
+        let around = frames_of(o.min_interval_s / 2.0).min(count);
+        let mean_around = frames_of(0.05).min(count);
+        // Rounded up, so that no two onsets are closer than asked.
+        let min_interval = (o.min_interval_s * rate).ceil() as u64;
+        // The largest strength within `around` frames before and after each frame,
+        // in one pass each way.
+        let before = trailing_max(strength.iter().copied(), around, count)?;
+        let after = {
+            let mut a = trailing_max(strength.iter().rev().copied(), around, count)?;
+            a.reverse();
+            a
+        };
         let mut prefix: Vec<f64> = reserve(count + 1)?;
         prefix.push(0.0);
         let mut acc = 0.0;
@@ -340,17 +350,14 @@ impl Audio {
             acc += s;
             prefix.push(acc);
         }
-        let mut last_peak: Option<usize> = None;
         let mut last_frame: Option<usize> = None;
         for i in 0..count {
             let s = strength[i];
             if peak <= 0.0 || s <= 0.0 || s < o.threshold {
                 continue;
             }
-            let (lo, hi) = (i.saturating_sub(around), (i + around + 1).min(count));
             // The first of equal maxima.
-            if strength[lo..i].iter().any(|&v| v >= s) || strength[i + 1..hi].iter().any(|&v| v > s)
-            {
+            if before[i] >= s || after[i] > s {
                 continue;
             }
             let (lo, hi) = (
@@ -361,9 +368,6 @@ impl Audio {
             if s < mean + o.delta {
                 continue;
             }
-            if last_peak.is_some_and(|p| (i - p) * o.hop < min_interval) {
-                continue;
-            }
             // Placing: within half a frame of the peak, after the previous onset.
             let centre = i * o.hop;
             let lo = centre
@@ -372,8 +376,21 @@ impl Audio {
             let hi = (centre + half).min(n);
             let mut placed = centre.min(n - 1);
             if lo < hi {
+                // Block energies from sums local to the search, starting a block
+                // before it.
+                let base = lo.saturating_sub(refine);
+                let mut sums: Vec<f64> = reserve(hi - base + 1)?;
+                sums.push(0.0);
+                let mut acc = 0.0;
+                for &x in &signal[base..hi] {
+                    acc += f64::from(x) * f64::from(x);
+                    sums.push(acc);
+                }
                 // Energy of the block of `refine` frames ending at `t`, inclusive.
-                let block = |t: usize| between((t + 1).saturating_sub(refine), t + 1);
+                let block = |t: usize| {
+                    let start = (t + 1).saturating_sub(refine).max(base);
+                    (sums[t + 1 - base] - sums[start - base]).max(0.0)
+                };
                 // The largest rise of the block energy above its least so far, so
                 // that the tail of an earlier sound does not count.
                 let (mut least, mut best) = (f64::INFINITY, (0.0, lo, 0.0));
@@ -394,7 +411,10 @@ impl Audio {
                         .map_or(lo, |u| u + 1);
                 }
             }
-            last_peak = Some(i);
+            // The interval is kept between placed onsets.
+            if last_frame.is_some_and(|f| placed <= f || ((placed - f) as u64) < min_interval) {
+                continue;
+            }
             last_frame = Some(placed);
             out.onsets.push(Onset {
                 frame: placed,
@@ -417,7 +437,8 @@ impl Onsets {
     /// refined against the onsets: first where the onsets' phases at the period and
     /// its first four harmonics agree most, within 3%, then by a least-squares line
     /// through the onsets within a tenth of a period of a beat. Half and double the
-    /// first candidate's tempo are tried as well when they lie in the range. A
+    /// first candidate's tempo are tried as well; a candidate is kept only when its
+    /// refined tempo lies in the range, up to a relative 1e-12 for rounding. A
     /// candidate's confidence is the share of onset strength on its grid times the
     /// share of its beats that have an onset, so that a half-time grid, which misses
     /// half the onsets, and a double-time grid, half of whose beats are empty, both
@@ -467,25 +488,11 @@ impl Onsets {
         }
         let times: Vec<f64> = self.onsets.iter().map(|x| x.frame as f64).collect();
         let weights: Vec<f64> = self.onsets.iter().map(|x| x.strength).collect();
-        let span = times[times.len() - 1] - times[0];
-        // Periods tried per candidate when refining, below.
-        let min_period = 60.0 * rate / o.max_bpm;
-        let steps = (2.0 * 0.03 * 8.0 * span / min_period).ceil() as u64 + 1;
-        let candidates = (2 * o.max_candidates + 2) as u64;
-        let work = (count as u64)
+        // The autocorrelation is charged here; each refinement charges what it does.
+        let mut budget = (count as u64)
             .checked_mul((hi - lo + 3) as u64)
-            .zip(
-                candidates
-                    .checked_mul(steps)
-                    .and_then(|w| w.checked_mul(4 * times.len() as u64))
-                    .and_then(|w| {
-                        w.checked_add(candidates * (PHASES as u64 + 3) * times.len() as u64)
-                    }),
-            )
-            .and_then(|(a, b)| a.checked_add(b));
-        if work.is_none_or(|w| w > MAX_TEMPO_WORK) {
-            return Err(Error::limit("Tempo search exceeds its work limit"));
-        }
+            .and_then(|w| MAX_TEMPO_WORK.checked_sub(w))
+            .ok_or_else(|| Error::limit("Tempo search exceeds its work limit"))?;
         // Autocorrelation of the strength less its mean, each lag over its overlap.
         let mean = self.strength.iter().sum::<f64>() / count as f64;
         let x: Vec<f64> = self.strength.iter().map(|s| s - mean).collect();
@@ -517,18 +524,22 @@ impl Onsets {
         }
         peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
         peaks.truncate(2 * o.max_candidates);
-        let in_range = |bpm: f64| bpm >= o.min_bpm * 0.97 && bpm <= o.max_bpm * 1.03;
+        // Within the range, allowing for rounding at its ends.
+        let slack = 1e-12;
+        let in_range =
+            |bpm: f64| bpm >= o.min_bpm * (1.0 - slack) && bpm <= o.max_bpm * (1.0 + slack);
         let mut found: Vec<TempoCandidate> = Vec::new();
-        let add = |found: &mut Vec<TempoCandidate>, period: f64| {
-            let fitted = fit(&times, &weights, period, rate);
+        let mut add = |found: &mut Vec<TempoCandidate>, period: f64| -> Result<()> {
+            let fitted = fit(&times, &weights, period, rate, &mut budget)?;
             if let Some(c) = fitted.filter(|c| {
                 in_range(c.bpm) && !found.iter().any(|f| (f.bpm / c.bpm - 1.0).abs() < 0.03)
             }) {
                 found.push(c);
             }
+            Ok(())
         };
         for &(_, l) in &peaks {
-            add(&mut found, l * hop);
+            add(&mut found, l * hop)?;
         }
         let order = |found: &mut Vec<TempoCandidate>| {
             found.sort_by(|a, b| {
@@ -539,8 +550,8 @@ impl Onsets {
         };
         order(&mut found);
         if let Some(first) = found.first().copied() {
-            add(&mut found, first.period / 2.0);
-            add(&mut found, first.period * 2.0);
+            add(&mut found, first.period / 2.0)?;
+            add(&mut found, first.period * 2.0)?;
             order(&mut found);
         }
         found.truncate(o.max_candidates);
@@ -564,6 +575,24 @@ impl Onsets {
     }
 }
 
+/// For each of `count` values, the largest of the `width` values before it (0 when
+/// there is none), with a monotonic queue: O(count).
+fn trailing_max(values: impl Iterator<Item = f64>, width: usize, count: usize) -> Result<Vec<f64>> {
+    let mut out: Vec<f64> = reserve(count)?;
+    let mut queue: std::collections::VecDeque<(usize, f64)> = std::collections::VecDeque::new();
+    for (i, v) in values.enumerate() {
+        while queue.front().is_some_and(|&(j, _)| j + width < i) {
+            queue.pop_front();
+        }
+        out.push(queue.front().map_or(0.0, |&(_, m)| m));
+        while queue.back().is_some_and(|&(_, m)| m <= v) {
+            queue.pop_back();
+        }
+        queue.push_back((i, v));
+    }
+    Ok(out)
+}
+
 /// How many onsets' times are tried as a grid's phase.
 const PHASES: usize = 32;
 
@@ -585,16 +614,34 @@ fn coherence(times: &[f64], weights: &[f64], period: f64) -> f64 {
 }
 
 /// A grid of about `period` input frames fitted to the onsets, and its evidence.
-fn fit(times: &[f64], weights: &[f64], period: f64, rate: f64) -> Option<TempoCandidate> {
+///
+/// Charges its work to `budget`, as onset passes: `LimitExceeded` when it would
+/// overdraw it.
+fn fit(
+    times: &[f64],
+    weights: &[f64],
+    period: f64,
+    rate: f64,
+    budget: &mut u64,
+) -> Result<Option<TempoCandidate>> {
     if !(period.is_finite() && period > 0.0) {
-        return None;
+        return Ok(None);
     }
     let (first, last) = (times[0], times[times.len() - 1]);
     let span = (last - first).max(period);
     // Periods within 3%, spaced so that the grid drifts by at most an eighth of a
-    // period over the span.
-    let step = (period * period / (8.0 * span)).max(1e-9);
-    let reach = (0.03 * period / step).ceil() as i64;
+    // period over the span: 0.24 span / period of them each way.
+    let step = period * period / (8.0 * span);
+    let reach = (0.03 * period / step).ceil();
+    // Coherence: the first period and each tried, at four harmonics. Then the mean
+    // angle, the phases tried, two regressions and the final grid, with margin.
+    let passes = (2.0 * reach + 2.0) * 4.0 + (PHASES + 12) as f64;
+    let cost = passes * times.len() as f64;
+    if !(cost.is_finite() && cost <= *budget as f64) {
+        return Err(Error::limit("Tempo search exceeds its work limit"));
+    }
+    *budget -= cost as u64;
+    let reach = reach as i64;
     let mut best = (coherence(times, weights, period), period);
     for i in -reach..=reach {
         let p = period + i as f64 * step;
@@ -672,9 +719,14 @@ fn fit(times: &[f64], weights: &[f64], period: f64, rate: f64) -> Option<TempoCa
     let first_k = ((first - tolerance - phase) / period).ceil();
     let last_k = ((last + tolerance - phase) / period).floor();
     if last_k < first_k {
-        return None;
+        return Ok(None);
     }
     let beats = (last_k - first_k) as usize + 1;
+    // The grid of the refined period is charged once it is known.
+    if beats as u64 > *budget {
+        return Err(Error::limit("Tempo search exceeds its work limit"));
+    }
+    *budget -= beats as u64;
     let mut hit = vec![false; beats];
     let mut onsets_on_grid = 0;
     for &t in times.iter().filter(|t| on(**t)) {
@@ -686,7 +738,7 @@ fn fit(times: &[f64], weights: &[f64], period: f64, rate: f64) -> Option<TempoCa
     }
     let onset_fit = if total > 0.0 { on_weight / total } else { 0.0 };
     let beat_support = hit.iter().filter(|h| **h).count() as f64 / beats as f64;
-    Some(TempoCandidate {
+    Ok(Some(TempoCandidate {
         bpm: 60.0 * rate / period,
         period,
         first_beat: phase + first_k * period,
@@ -695,5 +747,5 @@ fn fit(times: &[f64], weights: &[f64], period: f64, rate: f64) -> Option<TempoCa
         confidence: onset_fit * beat_support,
         onsets_on_grid,
         relation: TempoRelation::Other,
-    })
+    }))
 }

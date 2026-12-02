@@ -204,3 +204,65 @@ fn silence_short_inputs_and_errors() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::LimitExceeded);
 }
+
+#[test]
+fn review_regressions() {
+    let a = mono(&[1_000.0]);
+    let options = OverlapOptions::new(1024, 512);
+    let o = a.spectral_overlap(&a, &options).unwrap();
+    // Frames past the last, however far, are `None`.
+    assert!(o.frame(usize::MAX / 2 + 1).is_none());
+    assert!(o.frame(usize::MAX).is_none());
+    // A result whose cells were changed by hand is refused, not indexed.
+    let mut starts = o.clone();
+    starts.frame_starts.clear();
+    assert!(starts.frame(0).is_none());
+    let mut broken = o.clone();
+    broken.cells.clear();
+    assert_eq!(
+        broken.summary(0..1).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    // The floor is in dB of level: a tone 40 dB below another is active at −60 dB.
+    let loud_quiet: Vec<f32> = tones(&[1_000.0])
+        .iter()
+        .zip(tones(&[5_000.0]))
+        .map(|(l, q)| l + 0.01 * q)
+        .collect();
+    let b = Audio::new(vec![loud_quiet], RATE).unwrap();
+    let o = b.spectral_overlap(&b, &options).unwrap();
+    let quiet = band_of(&o, 5_000.0);
+    assert!(o.frame(0).unwrap()[quiet].a_db.is_some());
+    // A NaN upper edge is refused.
+    let nan = OverlapOptions {
+        max_hz: f64::NAN,
+        ..options
+    };
+    let e = a.spectral_overlap(&a, &nan).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    // A tiny range still has increasing edges.
+    let tiny = OverlapOptions {
+        min_hz: 1e-14,
+        max_hz: 2e-14,
+        bands: 2,
+        ..options
+    };
+    let o = a.spectral_overlap(&a, &tiny).unwrap();
+    assert!(
+        o.bands.iter().all(|b| b.lower_hz < b.upper_hz),
+        "{:?}",
+        o.bands
+    );
+    assert!(o.bands[0].upper_hz > 1e-14 && o.bands[0].upper_hz < 2e-14);
+    // One frame at the largest hop reads only that frame.
+    let o = a
+        .spectral_overlap(
+            &a,
+            &OverlapOptions {
+                hop: usize::MAX,
+                ..options
+            },
+        )
+        .unwrap();
+    assert_eq!(o.frame_starts, [0]);
+}
