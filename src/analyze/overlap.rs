@@ -65,7 +65,8 @@ impl OverlapOptions {
 pub struct OverlapBand {
     pub lower_hz: f64,
     pub upper_hz: f64,
-    /// A band narrower than one bin has none, and never has a result.
+    /// A bin belongs to the band its centre frequency falls in; a band with no bin
+    /// centre has none, and never has a result.
     pub bins: usize,
 }
 
@@ -120,9 +121,11 @@ pub struct OverlapSummary {
 
 impl SpectralOverlap {
     /// The cells of analysis frame `i`, one per band.
+    /// `None` past the last frame.
     pub fn frame(&self, i: usize) -> Option<&[OverlapCell]> {
         let n = self.bands.len();
-        self.cells.get(i * n..(i + 1) * n)
+        let start = i.checked_mul(n)?;
+        self.cells.get(start..start.checked_add(n)?)
     }
 
     /// Per band, the analysis frames that start in `range`, which lies within the
@@ -130,6 +133,13 @@ impl SpectralOverlap {
     pub fn summary(&self, range: Range<usize>) -> Result<Vec<OverlapSummary>> {
         if range.start > range.end || range.end > self.input_frames {
             return Err(Error::invalid("Summary range must lie within the input"));
+        }
+        // The fields are public: a result changed by hand must still hold one cell
+        // per frame and band.
+        if self.frame_starts.len().checked_mul(self.bands.len()) != Some(self.cells.len()) {
+            return Err(Error::invalid(
+                "Overlap cells must hold one cell per frame and band",
+            ));
         }
         let selected: Vec<usize> = self
             .frame_starts
@@ -175,14 +185,14 @@ impl SpectralOverlap {
     }
 }
 
-/// The ERB number of a frequency in Hz.
+/// The ERB number of a frequency in Hz, precise for low frequencies too.
 fn erb_number(hz: f64) -> f64 {
-    21.4 * (1.0 + 0.00437 * hz).log10()
+    21.4 / std::f64::consts::LN_10 * (0.00437 * hz).ln_1p()
 }
 
 /// The frequency in Hz of an ERB number.
 fn erb_hz(erb: f64) -> f64 {
-    (10f64.powf(erb / 21.4) - 1.0) / 0.00437
+    (erb * std::f64::consts::LN_10 / 21.4).exp_m1() / 0.00437
 }
 
 impl Audio {
@@ -250,6 +260,11 @@ impl Audio {
             ));
         }
         let nyquist = f64::from(self.rate) / 2.0;
+        if o.max_hz.is_nan() {
+            return Err(Error::invalid(
+                "Overlap bands need 0 < min_hz < max_hz, below the Nyquist frequency",
+            ));
+        }
         let max_hz = o.max_hz.min(nyquist);
         if !(o.min_hz.is_finite() && o.min_hz > 0.0 && max_hz.is_finite() && max_hz > o.min_hz) {
             return Err(Error::invalid(
@@ -263,6 +278,18 @@ impl Audio {
         Limits::default().check(self.frames(), self.channels(), self.rate)?;
         Limits::default().check(other.frames(), other.channels(), other.rate)?;
         let input_frames = self.frames().min(other.frames());
+        let count = match input_frames {
+            0 => 0,
+            n if n < o.fft_size => 1,
+            n => (n - o.fft_size) / o.hop + 1,
+        };
+        // Only the frames that analysis frames cover are read and mixed.
+        let covered = match count {
+            0 => 0,
+            c => ((c - 1) * o.hop)
+                .saturating_add(o.fft_size)
+                .min(input_frames),
+        };
         let signal = |audio: &Audio| -> Result<Vec<f32>> {
             let channels: &[Vec<f32>] = match o.channel {
                 Some(c) => audio
@@ -271,21 +298,19 @@ impl Audio {
                     .ok_or_else(|| Error::invalid("Overlap channel does not exist"))?,
                 None => &audio.data,
             };
-            if channels.iter().flatten().any(|s| !s.is_finite()) {
+            if channels
+                .iter()
+                .any(|c| c[..covered].iter().any(|s| !s.is_finite()))
+            {
                 return Err(Error::invalid("Overlap samples must be finite"));
             }
             let n = channels.len() as f64;
-            let mut out = reserve(input_frames)?;
+            let mut out = reserve(covered)?;
             out.extend(
-                (0..input_frames)
+                (0..covered)
                     .map(|i| (channels.iter().map(|c| f64::from(c[i])).sum::<f64>() / n) as f32),
             );
             Ok(out)
-        };
-        let count = match input_frames {
-            0 => 0,
-            n if n < o.fft_size => 1,
-            n => (n - o.fft_size) / o.hop + 1,
         };
         if count
             .checked_mul(o.bands)
@@ -311,6 +336,15 @@ impl Audio {
                 i => erb_hz(low + (high - low) * i as f64 / o.bands as f64),
             })
             .collect();
+        // Rounding must not leave a band empty or reversed.
+        if edges
+            .windows(2)
+            .any(|e| e[0] >= e[1] || e[0].is_nan() || e[1].is_nan())
+        {
+            return Err(Error::invalid(
+                "Overlap bands are too narrow to tell their edges apart",
+            ));
+        }
         let frequencies = super::frequencies(self.rate, o.fft_size);
         let band_of: Vec<Option<usize>> = frequencies
             .iter()
@@ -372,7 +406,8 @@ impl Audio {
         drop((a, b));
         let peak = |e: &[Option<f64>]| e.iter().flatten().fold(0.0f64, |m, &v| m.max(v));
         let (pa, pb) = (peak(&ea), peak(&eb));
-        let gate = super::from_db(o.floor_db);
+        // The floor is in dB of level: on energies, its square.
+        let gate = super::from_db(o.floor_db).powi(2);
         let level = |e: Option<f64>, peak: f64| -> Option<f64> {
             let e = e?;
             (peak > 0.0 && e > 0.0 && e >= peak * gate).then(|| 10.0 * e.log10())

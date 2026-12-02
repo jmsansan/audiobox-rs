@@ -355,3 +355,80 @@ fn results_repeat() {
         b.tempo(&TempoOptions::default()).unwrap()
     );
 }
+
+#[test]
+fn review_regressions() {
+    let small = OnsetOptions {
+        min_interval_s: f64::MAX,
+        ..OnsetOptions::new(16, 16)
+    };
+    // The largest interval: one onset, no overflow.
+    let one = audio(clicks(4_096, &[(16, 0.5), (2_000, 0.5)]));
+    assert_eq!(one.onsets(&small).unwrap().onsets.len(), 1);
+
+    // An extreme tempo range is refused or answered, never a panic.
+    let at: Vec<(usize, f32)> = beats(120.0, 1_000.0, 4.0)
+        .into_iter()
+        .map(|t| (t, 0.5))
+        .collect();
+    let onsets = audio(clicks(4 * RATE as usize, &at))
+        .onsets(&options())
+        .unwrap();
+    let wide = TempoOptions {
+        max_bpm: f64::MAX,
+        ..TempoOptions::default()
+    };
+    match onsets.tempo(&wide) {
+        Ok(t) => assert!(t.candidates.iter().all(|c| c.bpm.is_finite())),
+        Err(e) => assert_eq!(e.code, ErrorCode::LimitExceeded),
+    }
+
+    // A quiet click after a very loud one is not rounded away.
+    let rate = 1_000;
+    let mut loud = vec![0.0f32; 1_024];
+    loud[16] = 1e8;
+    loud[512] = 0.5;
+    let a = Audio::new(vec![loud], rate).unwrap();
+    let close = OnsetOptions {
+        min_interval_s: 0.0,
+        threshold: 0.0,
+        delta: 0.0,
+        ..OnsetOptions::new(16, 16)
+    };
+    let found = a.onsets(&close).unwrap();
+    assert!(
+        found.strength[512 / 16] > 0.0,
+        "{:?}",
+        &found.strength[28..36]
+    );
+    assert!(
+        found.onsets.iter().any(|o| o.frame == 512),
+        "{:?}",
+        found.onsets
+    );
+
+    // The interval holds between placed onsets.
+    let a = Audio::new(vec![clicks(256, &[(21, 0.5), (43, 0.5)])], rate).unwrap();
+    let spaced = OnsetOptions {
+        min_interval_s: 0.03,
+        ..OnsetOptions::new(16, 16)
+    };
+    let found = a.onsets(&spaced).unwrap();
+    for pair in found.onsets.windows(2) {
+        assert!(pair[1].frame - pair[0].frame >= 30, "{:?}", found.onsets);
+    }
+
+    // Candidates stay in the range asked for.
+    let at: Vec<(usize, f32)> = (0..8).map(|k| (100 + k * 512, 0.5)).collect();
+    let a = Audio::new(vec![clicks(8 * 512 + 200, &at)], 1_024).unwrap();
+    let found = a.onsets(&OnsetOptions::new(16, 16)).unwrap();
+    let narrow = TempoOptions {
+        min_bpm: 121.0,
+        max_bpm: 122.0,
+        ..TempoOptions::default()
+    };
+    let tempo = found.tempo(&narrow).unwrap();
+    for c in &tempo.candidates {
+        assert!((121.0..=122.0).contains(&c.bpm), "{c:?}");
+    }
+}

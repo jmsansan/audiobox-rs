@@ -485,7 +485,8 @@ for band in overlap.summary(0..overlap.input_frames)? {
 - **Shared length.** Only whole frames of the length the two signals share are measured. An input shorter than one frame is one zero-padded frame, and an empty one has no frames.
 - **Bands.** By default there are 24 bands (1 to 64) from 40 Hz to 16 kHz, equally spaced in ERB number: `21.4 log10(1 + 0.00437 f)`, after Glasberg and Moore. An upper edge above the Nyquist frequency is lowered to it.
   - Each band's lower edge is included and its upper edge excluded, except in the highest band.
-  - A band narrower than one bin has none (`bins == 0`) and never has a result.
+  - A bin belongs to the band its centre frequency falls in, so a band holds the bins whose centres lie between its edges. A band with no bin centre (`bins == 0`) never has a result; a narrow band can still hold one bin.
+  - Edges that rounding cannot tell apart, from a very narrow range, are `InvalidArgument`.
   - A band's energy is the sum of its bins' squared tone-amplitude magnitudes. In dB, a sine of amplitude 1 whose energy falls in one band reads about 0 dB.
 - **Channels.** By default each signal is its mid signal: the mean of its channels, sample by sample. `channel: Some(i)` measures channel `i` of both instead.
 
@@ -562,7 +563,7 @@ if tempo.state == TempoState::Estimated {
 
 - **Strength.** Each frame is Hann-windowed and transformed as `spectral_timeline` does. Its strength is the sum, over bins, of the rise of `ln(1 + 100 m)` since the previous frame, where `m` is a bin's tone-amplitude magnitude. Strengths are divided by the largest, so 1 is the strongest frame.
   - Frames at or below `silence_db` (default −80 dBFS) have no strength.
-  - Frames whose window reaches past the end of the input have none either. The zeros after the end would otherwise read as a change of spectrum. So an onset in the last half frame is not found.
+  - Frames whose window reaches past the end of the input have none either. The zeros after the end would otherwise read as a change of spectrum. So an onset in the last half frame can be missed: it is found only when an earlier frame whose window ends within the input sees it.
 - **Picking.** A frame is an onset when its strength:
   - is the largest within half of `min_interval_s` (default 50 ms, at least one frame);
   - is at least `threshold` (default 0.05);
@@ -582,7 +583,7 @@ if tempo.state == TempoState::Estimated {
   - `onset_fit`: the share of onset strength within a tenth of a period of a beat;
   - `beat_support`: the share of the grid's beats, from the first onset to the last, that have an onset;
   - `confidence`: `onset_fit × beat_support`.
-- **Half and double time.** Half and double the first candidate's tempo are always tried when they lie in the range. `relation` marks them `Half` or `Double`, within 3%. A half-time grid misses half the onsets, and half the beats of a double-time grid are empty, so both score lower than the tempo the onsets follow. The scores still say how close the alternatives are: with loud kicks on the beat and quiet hats between them, the half-time grid has most of the strength.
+- **Half and double time.** Half and double the first candidate's tempo are always tried. Every candidate, these included, is kept only when its refined tempo lies within `min_bpm` to `max_bpm`. `relation` marks them `Half` or `Double`, within 3%. A half-time grid misses half the onsets, and half the beats of a double-time grid are empty, so both score lower than the tempo the onsets follow. The scores still say how close the alternatives are: with loud kicks on the beat and quiet hats between them, the half-time grid has most of the strength.
 - **Order.** Candidates come most confident first, equal confidences faster first, at most `max_candidates` (default 5, at most 16).
 - **No result.** `TempoState::Silent` when every frame is silent. `Insufficient` when there are fewer onsets than `min_onsets` (default 4) or no periodicity in the range. In both cases there are no candidates.
 
@@ -609,7 +610,7 @@ measured errors; they are not a claim about beat tracking on real music.
 
 **Cost.**
 
-- `onsets` runs in O(frames × `fft_size` log `fft_size`). Besides the mid signal (4 bytes per input frame), it keeps one energy prefix sum per input frame (8 bytes) and one strength per analysis frame (8 bytes).
+- `onsets` runs in O(frames × `fft_size` log `fft_size`). Besides the mid signal (4 bytes per input frame), it keeps one strength per analysis frame (8 bytes) and a few per-frame working buffers. Energies are summed locally, over each frame and each onset's search, so that a loud sound early in the input does not round a later quiet one away.
 - `tempo` runs in O(analysis frames × lags) for the autocorrelation, plus O(candidates × periods tried × onsets) for the refinement.
 - Ten minutes of mono drums at 48 kHz took 3.7 s for `onsets` and 0.23 s for `tempo`, in a release build on one desktop core.
 
@@ -629,7 +630,7 @@ or two block energies tie. On one host, results repeat exactly.
   - a missing channel;
   - a tempo range that is not 0 < `min_bpm` < `max_bpm`, finite;
   - candidates outside 1 to 16, or `min_onsets` below 2.
-- The default `Limits` apply. On top of them, `onsets` allows at most `MAX_ONSET_FRAMES` (2²²) analysis frames and `MAX_ONSET_WORK` (2³², frames × `fft_size` × log₂ `fft_size`). `tempo` allows at most `MAX_TEMPO_WORK` (2³²) as an estimate of its search. Each is counted before any work, or the call returns `LimitExceeded`.
+- The default `Limits` apply. On top of them, `onsets` allows at most `MAX_ONSET_FRAMES` (2²²) analysis frames and `MAX_ONSET_WORK` (2³², frames × `fft_size` × log₂ `fft_size`). Each is counted before any work, or the call returns `LimitExceeded`. `tempo` allows at most `MAX_TEMPO_WORK` (2³²) in all: the autocorrelation is counted first, and each refinement counts its own periods, phases and beats before it runs.
 
 [`Envelope`]: https://docs.rs/audiobox/latest/audiobox/analyze/struct.Envelope.html
 [`analyze::spectrum`]: https://docs.rs/audiobox/latest/audiobox/analyze/fn.spectrum.html
