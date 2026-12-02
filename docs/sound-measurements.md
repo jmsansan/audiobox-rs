@@ -523,7 +523,7 @@ for band in overlap.summary(0..overlap.input_frames)? {
   - a level that is not finite;
   - a channel missing from either signal;
   - non-finite samples.
-- The default `Limits` apply to both signals. On top of them there are at most `MAX_OVERLAP_CELLS` (2²²) frames × bands and at most `MAX_OVERLAP_WORK` (2³², frames × 2 × `fft_size` × log₂ `fft_size`). Both are counted before any frame is measured, or the call returns `LimitExceeded`.
+- The default `Limits` apply to both signals. On top of them there are at most `MAX_OVERLAP_CELLS` (2²²) frames × bands and at most `MAX_OVERLAP_WORK` (2³², frames × `fft_size` × (2 × log₂ `fft_size` + the channels mixed into each frame of both signals)). Both are counted before any frame is measured, or the call returns `LimitExceeded`.
 - The FFT uses the platform's math, so values are for reports and are not bit-identical across hosts.
 
 ## Onsets and tempo candidates

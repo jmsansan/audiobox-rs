@@ -9,8 +9,8 @@ pub const MAX_OVERLAP_BANDS: usize = 64;
 /// The most analysis frames times bands one [`Audio::spectral_overlap`] keeps.
 pub const MAX_OVERLAP_CELLS: usize = 1 << 22;
 /// The most work one [`Audio::spectral_overlap`] is allowed, as an estimate:
-/// analysis frames × 2 signals × `fft_size` × log₂ `fft_size`, as for
-/// [`super::MAX_SPECTRAL_WORK`].
+/// analysis frames × `fft_size` × (2 signals × log₂ `fft_size`, as for
+/// [`super::MAX_SPECTRAL_WORK`], plus the channels mixed into each frame).
 pub const MAX_OVERLAP_WORK: u64 = 1 << 32;
 
 /// How [`Audio::spectral_overlap`] frames, bands and gates the two signals.
@@ -306,9 +306,17 @@ impl Audio {
         {
             return Err(Error::limit("Too many overlap cells"));
         }
+        // Each frame of each signal is mixed from its channels, then transformed.
+        let mixed = match o.channel {
+            Some(_) => 2,
+            None => (self.channels() + other.channels()) as u64,
+        };
         if (count as u64)
-            .checked_mul(2 * o.fft_size as u64)
-            .and_then(|n| n.checked_mul(u64::from(o.fft_size.trailing_zeros())))
+            .checked_mul(o.fft_size as u64)
+            .and_then(|n| {
+                n.checked_mul(2 * u64::from(o.fft_size.trailing_zeros()))?
+                    .checked_add(n.checked_mul(mixed)?)
+            })
             .is_none_or(|n| n > MAX_OVERLAP_WORK)
         {
             return Err(Error::limit("Overlap analysis exceeds its work limit"));

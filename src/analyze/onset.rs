@@ -525,7 +525,7 @@ impl Onsets {
         peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
         peaks.truncate(2 * o.max_candidates);
         // Within the range, allowing for rounding at its ends.
-        let slack = 1e-9;
+        let slack = 1e-12;
         let in_range =
             |bpm: f64| bpm >= o.min_bpm * (1.0 - slack) && bpm <= o.max_bpm * (1.0 + slack);
         let mut found: Vec<TempoCandidate> = Vec::new();
@@ -633,12 +633,10 @@ fn fit(
     // period over the span: 0.24 span / period of them each way.
     let step = period * period / (8.0 * span);
     let reach = (0.03 * period / step).ceil();
-    let beats = span / period + 2.0;
-    // Four harmonics per period tried, the phases and fits, and the beats.
     // Coherence: the first period and each tried, at four harmonics. Then the mean
     // angle, the phases tried, two regressions and the final grid, with margin.
     let passes = (2.0 * reach + 2.0) * 4.0 + (PHASES + 12) as f64;
-    let cost = passes * times.len() as f64 + beats;
+    let cost = passes * times.len() as f64;
     if !(cost.is_finite() && cost <= *budget as f64) {
         return Err(Error::limit("Tempo search exceeds its work limit"));
     }
@@ -724,6 +722,11 @@ fn fit(
         return Ok(None);
     }
     let beats = (last_k - first_k) as usize + 1;
+    // The grid of the refined period is charged once it is known.
+    if beats as u64 > *budget {
+        return Err(Error::limit("Tempo search exceeds its work limit"));
+    }
+    *budget -= beats as u64;
     let mut hit = vec![false; beats];
     let mut onsets_on_grid = 0;
     for &t in times.iter().filter(|t| on(**t)) {
