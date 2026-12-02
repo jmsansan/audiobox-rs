@@ -438,7 +438,7 @@ impl Onsets {
     /// its first four harmonics agree most, within 3%, then by a least-squares line
     /// through the onsets within a tenth of a period of a beat. Half and double the
     /// first candidate's tempo are tried as well; a candidate is kept only when its
-    /// refined tempo lies in the range. A
+    /// refined tempo lies in the range, up to a relative 1e-12 for rounding. A
     /// candidate's confidence is the share of onset strength on its grid times the
     /// share of its beats that have an onset, so that a half-time grid, which misses
     /// half the onsets, and a double-time grid, half of whose beats are empty, both

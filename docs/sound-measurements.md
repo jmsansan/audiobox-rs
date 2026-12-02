@@ -583,7 +583,7 @@ if tempo.state == TempoState::Estimated {
   - `onset_fit`: the share of onset strength within a tenth of a period of a beat;
   - `beat_support`: the share of the grid's beats, from the first onset to the last, that have an onset;
   - `confidence`: `onset_fit × beat_support`.
-- **Half and double time.** Half and double the first candidate's tempo are always tried. Every candidate, these included, is kept only when its refined tempo lies within `min_bpm` to `max_bpm`. `relation` marks them `Half` or `Double`, within 3%. A half-time grid misses half the onsets, and half the beats of a double-time grid are empty, so both score lower than the tempo the onsets follow. The scores still say how close the alternatives are: with loud kicks on the beat and quiet hats between them, the half-time grid has most of the strength.
+- **Half and double time.** Half and double the first candidate's tempo are always tried. Every candidate, these included, is kept only when its refined tempo lies within `min_bpm` to `max_bpm`, up to rounding (a relative 10⁻¹²). `relation` marks them `Half` or `Double`, within 3%. A half-time grid misses half the onsets, and half the beats of a double-time grid are empty, so both score lower than the tempo the onsets follow. The scores still say how close the alternatives are: with loud kicks on the beat and quiet hats between them, the half-time grid has most of the strength.
 - **Order.** Candidates come most confident first, equal confidences faster first, at most `max_candidates` (default 5, at most 16).
 - **No result.** `TempoState::Silent` when every frame is silent. `Insufficient` when there are fewer onsets than `min_onsets` (default 4) or no periodicity in the range. In both cases there are no candidates.
 
