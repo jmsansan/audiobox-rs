@@ -214,6 +214,9 @@ fn review_regressions() {
     assert!(o.frame(usize::MAX / 2 + 1).is_none());
     assert!(o.frame(usize::MAX).is_none());
     // A result whose cells were changed by hand is refused, not indexed.
+    let mut starts = o.clone();
+    starts.frame_starts.clear();
+    assert!(starts.frame(0).is_none());
     let mut broken = o.clone();
     broken.cells.clear();
     assert_eq!(

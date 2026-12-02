@@ -333,7 +333,8 @@ impl Audio {
         // Clamped to the analysis length, so that a long interval cannot overflow.
         let around = frames_of(o.min_interval_s / 2.0).min(count);
         let mean_around = frames_of(0.05).min(count);
-        let min_interval = (o.min_interval_s * rate).round() as u64;
+        // Rounded up, so that no two onsets are closer than asked.
+        let min_interval = (o.min_interval_s * rate).ceil() as u64;
         // The largest strength within `around` frames before and after each frame,
         // in one pass each way.
         let before = trailing_max(strength.iter().copied(), around, count)?;
@@ -523,7 +524,10 @@ impl Onsets {
         }
         peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
         peaks.truncate(2 * o.max_candidates);
-        let in_range = |bpm: f64| bpm >= o.min_bpm && bpm <= o.max_bpm;
+        // Within the range, allowing for rounding at its ends.
+        let slack = 1e-9;
+        let in_range =
+            |bpm: f64| bpm >= o.min_bpm * (1.0 - slack) && bpm <= o.max_bpm * (1.0 + slack);
         let mut found: Vec<TempoCandidate> = Vec::new();
         let mut add = |found: &mut Vec<TempoCandidate>, period: f64| -> Result<()> {
             let fitted = fit(&times, &weights, period, rate, &mut budget)?;
@@ -631,7 +635,9 @@ fn fit(
     let reach = (0.03 * period / step).ceil();
     let beats = span / period + 2.0;
     // Four harmonics per period tried, the phases and fits, and the beats.
-    let passes = (2.0 * reach + 2.0) * 4.0 + (PHASES + 4) as f64;
+    // Coherence: the first period and each tried, at four harmonics. Then the mean
+    // angle, the phases tried, two regressions and the final grid, with margin.
+    let passes = (2.0 * reach + 2.0) * 4.0 + (PHASES + 12) as f64;
     let cost = passes * times.len() as f64 + beats;
     if !(cost.is_finite() && cost <= *budget as f64) {
         return Err(Error::limit("Tempo search exceeds its work limit"));

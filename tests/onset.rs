@@ -432,3 +432,32 @@ fn review_regressions() {
         assert!((121.0..=122.0).contains(&c.bpm), "{c:?}");
     }
 }
+
+#[test]
+fn second_review_regressions() {
+    // The interval rounds up: 32.4 ms at 1 kHz keeps one of two clicks 32 frames apart.
+    let a = Audio::new(vec![clicks(256, &[(16, 0.5), (48, 0.5)])], 1_000).unwrap();
+    let spaced = OnsetOptions {
+        min_interval_s: 0.0324,
+        ..OnsetOptions::new(16, 16)
+    };
+    assert_eq!(a.onsets(&spaced).unwrap().onsets.len(), 1);
+    // A tempo at the end of the range is kept despite rounding.
+    let at: Vec<(usize, f32)> = (0..11).map(|k| (96 + k * 512, 0.5)).collect();
+    let a = Audio::new(vec![clicks(11 * 512 + 200, &at)], 1_024).unwrap();
+    let found = a.onsets(&OnsetOptions::new(16, 16)).unwrap();
+    let tempo = found
+        .tempo(&TempoOptions {
+            min_bpm: 118.8,
+            max_bpm: 120.0,
+            ..TempoOptions::default()
+        })
+        .unwrap();
+    assert!(
+        tempo
+            .candidates
+            .iter()
+            .any(|c| (c.bpm - 120.0).abs() < 1e-6),
+        "{tempo:?}"
+    );
+}

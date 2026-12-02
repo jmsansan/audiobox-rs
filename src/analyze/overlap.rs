@@ -124,6 +124,9 @@ impl SpectralOverlap {
     /// `None` past the last frame.
     pub fn frame(&self, i: usize) -> Option<&[OverlapCell]> {
         let n = self.bands.len();
+        if i >= self.frame_starts.len() {
+            return None;
+        }
         let start = i.checked_mul(n)?;
         self.cells.get(start..start.checked_add(n)?)
     }
@@ -283,14 +286,8 @@ impl Audio {
             n if n < o.fft_size => 1,
             n => (n - o.fft_size) / o.hop + 1,
         };
-        // Only the frames that analysis frames cover are read and mixed.
-        let covered = match count {
-            0 => 0,
-            c => ((c - 1) * o.hop)
-                .saturating_add(o.fft_size)
-                .min(input_frames),
-        };
-        let signal = |audio: &Audio| -> Result<Vec<f32>> {
+        // Each analysis frame is mixed when it is read: no copy of the input is kept.
+        fn signal(audio: &Audio, o: OverlapOptions) -> Result<&[Vec<f32>]> {
             let channels: &[Vec<f32>] = match o.channel {
                 Some(c) => audio
                     .data
@@ -298,20 +295,11 @@ impl Audio {
                     .ok_or_else(|| Error::invalid("Overlap channel does not exist"))?,
                 None => &audio.data,
             };
-            if channels
-                .iter()
-                .any(|c| c[..covered].iter().any(|s| !s.is_finite()))
-            {
+            if channels.iter().flatten().any(|s| !s.is_finite()) {
                 return Err(Error::invalid("Overlap samples must be finite"));
             }
-            let n = channels.len() as f64;
-            let mut out = reserve(covered)?;
-            out.extend(
-                (0..covered)
-                    .map(|i| (channels.iter().map(|c| f64::from(c[i])).sum::<f64>() / n) as f32),
-            );
-            Ok(out)
-        };
+            Ok(channels)
+        }
         if count
             .checked_mul(o.bands)
             .is_none_or(|c| c > MAX_OVERLAP_CELLS)
@@ -325,7 +313,7 @@ impl Audio {
         {
             return Err(Error::limit("Overlap analysis exceeds its work limit"));
         }
-        let (a, b) = (signal(self)?, signal(other)?);
+        let (a, b) = (signal(self, o)?, signal(other, o)?);
         // Band edges equally spaced in ERB number; each bin goes to the band its
         // frequency falls in.
         let (low, high) = (erb_number(o.min_hz), erb_number(max_hz));
@@ -375,35 +363,46 @@ impl Audio {
             let s = super::from_db(o.silence_db);
             s * s
         };
-        let energies =
-            |samples: &[f32], real: &mut [f64], imag: &mut [f64]| -> Result<Vec<Option<f64>>> {
-                let mut out = reserve(count * o.bands)?;
-                for start in (0..count).map(|i| i * o.hop) {
-                    let end = (start + o.fft_size).min(input_frames);
-                    let frame = &samples[start..end];
-                    let mean_square = frame
+        let mut mixed = vec![0.0f32; o.fft_size];
+        let mut energies = |channels: &[Vec<f32>],
+                            real: &mut [f64],
+                            imag: &mut [f64]|
+         -> Result<Vec<Option<f64>>> {
+            let mut out = reserve(count * o.bands)?;
+            let n = channels.len() as f64;
+            for start in (0..count).map(|i| i * o.hop) {
+                let end = (start + o.fft_size).min(input_frames);
+                let frame = &mut mixed[..end - start];
+                for (i, m) in frame.iter_mut().enumerate() {
+                    *m = (channels
                         .iter()
-                        .map(|&s| f64::from(s) * f64::from(s))
+                        .map(|c| f64::from(c[start + i]))
                         .sum::<f64>()
-                        / frame.len().max(1) as f64;
-                    if mean_square <= silent {
-                        out.extend(std::iter::repeat_n(None, o.bands));
-                        continue;
-                    }
-                    let magnitudes = super::transform(frame, &window, sum, real, imag);
-                    let mut band = vec![0.0; o.bands];
-                    for (m, b) in magnitudes.iter().zip(&band_of) {
-                        if let Some(b) = b {
-                            band[*b] += m * m;
-                        }
-                    }
-                    out.extend(band.into_iter().map(Some));
+                        / n) as f32;
                 }
-                Ok(out)
-            };
-        let ea = energies(&a, &mut real, &mut imag)?;
-        let eb = energies(&b, &mut real, &mut imag)?;
-        drop((a, b));
+                let frame = &*frame;
+                let mean_square = frame
+                    .iter()
+                    .map(|&s| f64::from(s) * f64::from(s))
+                    .sum::<f64>()
+                    / frame.len().max(1) as f64;
+                if mean_square <= silent {
+                    out.extend(std::iter::repeat_n(None, o.bands));
+                    continue;
+                }
+                let magnitudes = super::transform(frame, &window, sum, real, imag);
+                let mut band = vec![0.0; o.bands];
+                for (m, b) in magnitudes.iter().zip(&band_of) {
+                    if let Some(b) = b {
+                        band[*b] += m * m;
+                    }
+                }
+                out.extend(band.into_iter().map(Some));
+            }
+            Ok(out)
+        };
+        let ea = energies(a, &mut real, &mut imag)?;
+        let eb = energies(b, &mut real, &mut imag)?;
         let peak = |e: &[Option<f64>]| e.iter().flatten().fold(0.0f64, |m, &v| m.max(v));
         let (pa, pb) = (peak(&ea), peak(&eb));
         // The floor is in dB of level: on energies, its square.
