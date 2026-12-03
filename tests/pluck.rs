@@ -215,7 +215,7 @@ fn renders_are_deterministic_and_chunk_independent() {
             hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
         }
     }
-    assert_eq!(hash, 0x94f7_47e1_0ca9_e781, "{hash:#018x}");
+    assert_eq!(hash, 0x2286_164d_d17b_5a49, "{hash:#018x}");
     // Each note mixes its index into the seed: repeated notes are not identical.
     let audio = render("tempo 120\ninstrument s pluck=on\nchannel a=@s l4 o3 a a");
     let s = samples(&audio);
@@ -315,4 +315,41 @@ fn review_regressions() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn second_review_regressions() {
+    let r = RATE as usize;
+    // A note on a voice whose previous note was released keeps sounding while held.
+    let audio = render(
+        "tempo 120\ninstrument s pluck=on pluck-voices=1 pluck-decay=20000\nchannel a=@s o3 a8 r8 a1",
+    );
+    let s = samples(&audio);
+    // The second note starts at 0.25 s and is held for 2 s.
+    assert!(rms(&s[r * 2..r * 2 + r / 10]) > 1e-3);
+    // A fast slide far down keeps moving: no stretch of the output is frozen.
+    let audio = render(
+        "tempo 120\ninstrument s pluck=on pluck-voices=1 pluck-legato=on pluck-glide=10 pluck-decay=20000\nchannel a=@s o4 a32 o0 c4",
+    );
+    let s = samples(&audio);
+    let change = r / 16;
+    for block in s[change..change + r / 5].chunks(r / 100) {
+        let range = block.iter().fold(f32::MIN, |m, &v| m.max(v))
+            - block.iter().fold(f32::MAX, |m, &v| m.min(v));
+        assert!(range > 1e-3, "{range}");
+    }
+    // A release far shorter than the period still fades over its own length.
+    let audio = render("tempo 120\ninstrument s pluck=on pluck-release=1\nchannel a=@s o0 c4");
+    let s = samples(&audio);
+    let off = r / 2;
+    assert!(rms(&s[off..off + 20]) > 1e-4, "{}", rms(&s[off..off + 20]));
+    assert!(rms(&s[off + 60..]) < rms(&s[off..off + 20]) * 1e-3);
+    // A legato note keeps the string's level whatever its velocity.
+    let audio = render(
+        "tempo 60\ninstrument s pluck=on pluck-voices=1 pluck-legato=on pluck-decay=20000\nchannel a=@s o3 a4 b4!5",
+    );
+    let s = samples(&audio);
+    let before = rms(&s[r - r / 10..r]);
+    let after = rms(&s[r + r / 10..r + r / 5]);
+    assert!(after > before * 0.5, "{before} {after}");
 }

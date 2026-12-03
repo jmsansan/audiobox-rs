@@ -184,6 +184,12 @@ pub(super) struct PluckVoice {
     /// A pluck waiting for the voice's next sample. Only the last trigger in a frame
     /// is excited, so a frame costs at most one period of work per voice.
     pending: Option<Pending>,
+    /// Note-off arrived for the pending pluck, in the frame it started.
+    pending_release: bool,
+    /// A string is sounding: set by a pluck, cleared when its tail ends.
+    sounding: bool,
+    /// The delay actually read: it may lengthen by at most half a sample per sample.
+    read_delay: f64,
     /// The previous two loop samples, for the filter.
     history: [f64; 2],
     cents: f64,
@@ -219,8 +225,7 @@ impl PluckVoice {
         };
     }
     pub fn active(&self) -> bool {
-        self.pending.is_some()
-            || (self.loop_gain > 0.0 && self.released.is_none_or(|left| left > 0))
+        self.pending.is_some() || (self.sounding && self.released.is_none_or(|left| left > 0))
     }
     /// Starts a note. Legato on a sounding string keeps its level and brightness
     /// (the new note's velocity is ignored) and moves only its pitch.
@@ -233,7 +238,14 @@ impl PluckVoice {
         note: usize,
         legato: bool,
     ) {
-        if legato && self.pending.is_none() && self.active() {
+        if let Some(pending) = self.pending.as_mut().filter(|_| legato) {
+            // Legato onto a pluck of this same frame: the pluck takes the new pitch
+            // and keeps its own level and brightness.
+            pending.cents = cents;
+            self.pending_release = false;
+            return;
+        }
+        if legato && self.active() {
             self.from_cents = self.cents;
             self.target_cents = cents;
             self.glide_at = 0;
@@ -252,6 +264,7 @@ impl PluckVoice {
             return;
         }
         self.amplitude = amplitude;
+        self.pending_release = false;
         self.pending = Some(Pending {
             cents,
             velocity,
@@ -270,6 +283,8 @@ impl PluckVoice {
         self.from_cents = p.cents;
         self.target_cents = p.cents;
         self.delay = delay;
+        self.read_delay = delay;
+        self.sounding = true;
         self.glide_at = plan.glide;
         self.released = None;
         self.envelope = 1.0;
@@ -322,6 +337,10 @@ impl PluckVoice {
         }
     }
     pub fn release(&mut self, plan: &PluckPlan) {
+        if self.pending.is_some() {
+            self.pending_release = true;
+            return;
+        }
         if self.released.is_none() && self.active() {
             self.released = Some(plan.tail.max(1));
             self.loop_gain = plan.released_gain(self.target_cents);
@@ -329,10 +348,9 @@ impl PluckVoice {
     }
     pub fn sample(&mut self, plan: &PluckPlan) -> f64 {
         if let Some(p) = self.pending.take() {
-            let released = self.released.is_some();
             self.excite(plan, p);
             // A note released in the frame it started still plays its release.
-            if released {
+            if std::mem::take(&mut self.pending_release) {
                 self.release(plan);
             }
         }
@@ -350,9 +368,15 @@ impl PluckVoice {
             self.delay = plan.delay(self.cents);
         }
         let len = self.line.len();
-        // A downward slide cannot read older than the string's own history: the
-        // pitch follows as fast as the history grows, one sample per sample.
-        let delay = self.delay.min(self.valid as f64 - 3.0);
+        // The read head never stops: the delay lengthens by at most half a sample per
+        // sample (at most an octave below the string's pitch for the moment), and
+        // never reaches older than the string's own history, which grows one
+        // sample per sample. Shortening is immediate.
+        self.read_delay = self
+            .delay
+            .min(self.read_delay + 0.5)
+            .min(self.valid as f64 - 3.0);
+        let delay = self.read_delay;
         let whole = delay.floor();
         let d = delay - whole;
         let whole = whole as usize;
@@ -370,6 +394,7 @@ impl PluckVoice {
         self.valid = (self.valid + 1).min(len);
         if self.released == Some(0) {
             self.loop_gain = 0.0;
+            self.sounding = false;
         }
         // A one-pole DC blocker at about 5 Hz keeps rounding drift in a lossless
         // loop out of the output.

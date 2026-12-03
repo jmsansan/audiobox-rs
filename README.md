@@ -697,7 +697,8 @@ fn render_song() -> audiobox::Result<audiobox::Audio> {
 harp or koto-like parts: a seeded burst whose brightness follows velocity, a pick
 position, a decay set at A2 that shortens with pitch, a tone control for how long the
 highs ring, a release, and mono legato with in-tune slides. Pitch is within 1 cent
-across the range, except for heavily damped high notes. See the `synth` module documentation for every `pluck-*` key.
+from E1 to C7 at 48 kHz with decays of a second or more; heavily damped high notes
+play a few cents flat. See the `synth` module documentation for every `pluck-*` key.
 
 ```text
 instrument gtr pluck=on pluck-voices=3 pluck-decay=3000 pluck-brightness=80

@@ -298,9 +298,9 @@
 //! - **Legato** with `pluck-glide` slides the delay length in cents, so a slide stays
 //!   in tune; without glide the pitch changes at once, like a hammer-on. A legato
 //!   note keeps the level and brightness of the pluck that started the string; its
-//!   own velocity is ignored. A slide down cannot read older than the string's own
-//!   history, so right after a pluck a long downward slide reaches its pitch once
-//!   the string has run that long.
+//!   own velocity is ignored. The delay lengthens by at most half a sample per
+//!   sample, so a very fast or instant move down reaches its pitch over a few
+//!   periods (about 4.5 ms for A4 to A3 at 48 kHz) instead of at once.
 //! - **Cost and memory.** Each voice owns a delay line one period of the lowest
 //!   plucked note on its channel, allocated when the synth is prepared; `fill` and
 //!   `reset` allocate nothing. A pluck writes one period into the line at the voice's
