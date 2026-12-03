@@ -128,15 +128,35 @@ fn fill_does_not_allocate() {
         },
     )
     .unwrap();
+    let pluck_score = Score::parse(
+        "tempo 240
+instrument gtr pluck=on pluck-voices=3 pluck-position=20 pluck-release=60
+instrument slide pluck=on pluck-voices=1 pluck-legato=on pluck-glide=40
+channel g=@gtr l16 o2 {e b >e} L [{c g >c} {d a >d}]2
+channel s=@slide o3 l16 c L l8 [d e g]2",
+    )
+    .unwrap();
+    let mut pluck_synth = Synth::new_stereo(
+        &pluck_score,
+        48000,
+        &RenderOptions {
+            loops: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let mut buffer = vec![0.0f32; 480];
     COUNTING.set(true);
     for _ in 0..500 {
+        pluck_synth.fill(&mut buffer);
         fm_synth.fill(&mut buffer);
         synth.fill(&mut buffer);
         chip_synth.fill(&mut buffer);
         wide_synth.fill(&mut buffer);
         wide_mono.fill(&mut buffer);
     }
+    pluck_synth.reset();
+    pluck_synth.fill(&mut buffer);
     fm_synth.reset();
     fm_synth.fill(&mut buffer);
     synth.reset();

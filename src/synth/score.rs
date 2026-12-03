@@ -198,6 +198,9 @@ pub struct Instrument {
     /// A six-operator FM voice instead of the waveform and ADSR. Only `volume`
     /// applies besides it; see [`Instrument::fm`].
     pub fm: Option<super::Fm>,
+    /// A plucked string instead of the waveform and ADSR. Only `volume` applies
+    /// besides it; see [`Instrument::pluck`].
+    pub pluck: Option<super::Pluck>,
     pub waveform: Waveform,
     pub envelope: Envelope,
     /// 0 through 15. The default is 15.
@@ -222,6 +225,7 @@ impl Instrument {
             chip: None,
             drum: None,
             fm: None,
+            pluck: None,
             waveform,
             envelope: Envelope::default(),
             volume: 15,
@@ -245,7 +249,33 @@ impl Instrument {
             ..Self::default()
         }
     }
+    /// A plucked string at full instrument volume. Velocity sets its level and
+    /// brightness.
+    pub fn pluck(settings: super::Pluck) -> Self {
+        Self {
+            pluck: Some(settings),
+            ..Self::default()
+        }
+    }
     pub fn validate(&self) -> Result<()> {
+        if let Some(pluck) = &self.pluck {
+            pluck.validate()?;
+            if self.fm.is_some()
+                || self.synthwave.is_some()
+                || self.chip.is_some()
+                || self.drum.is_some()
+                || self.waveform != Waveform::default()
+                || self.envelope != Envelope::default()
+                || self.slide != 0
+                || self.vibrato.is_some()
+                || self.arpeggio.is_some()
+                || self.duty_sweep.is_some()
+            {
+                return Err(Error::invalid(
+                    "Plucked strings use their own excitation and decay, without other sources or melodic modulation",
+                ));
+            }
+        }
         if let Some(fm) = &self.fm {
             fm.validate()?;
             if self.synthwave.is_some()
@@ -644,14 +674,15 @@ impl ChannelWriter<'_> {
             return Err(Error::invalid("A chord needs 1..=16 distinct pitches"));
         }
         let chosen = &self.score.instruments[instrument].1;
-        let voices = match (chosen.synthwave, &chosen.fm) {
-            (Some(s), _) => s.voices as usize,
-            (_, Some(f)) => f.voices as usize,
+        let voices = match (chosen.synthwave, &chosen.fm, chosen.pluck) {
+            (Some(s), ..) => s.voices as usize,
+            (_, Some(f), _) => f.voices as usize,
+            (.., Some(p)) => p.voices as usize,
             _ => 0,
         };
         if chord && pitches.len() > voices {
             return Err(Error::invalid(
-                "Chord needs a synthwave or FM instrument with enough voices",
+                "Chord needs a synthwave, FM or plucked instrument with enough voices",
             ));
         }
         if pitches.len() > self.score.limits.max_notes.saturating_sub(self.score.notes) {

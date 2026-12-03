@@ -691,6 +691,19 @@ fn render_song() -> audiobox::Result<audiobox::Audio> {
 - **Rust API:** `Score::channel` returns a writer that builds the same score in code;
   a parsed score compares equal to the same score built in code.
 
+### Plucked strings
+
+`pluck=on` turns an instrument into a Karplus–Strong string for guitar, plucked bass,
+harp or koto-like parts: a seeded burst whose brightness follows velocity, a pick
+position, a decay set at A2 that shortens with pitch, a tone control for how long the
+highs ring, a release, and mono legato with in-tune slides. Pitch is within 1 cent
+across the range. See the `synth` module documentation for every `pluck-*` key.
+
+```text
+instrument gtr pluck=on pluck-voices=3 pluck-decay=3000 pluck-brightness=80
+channel chords=@gtr l2 o2 {e b >e} o2 {g >d g}
+```
+
 ### FM voices
 
 An `fm NAME` … `end` block in a score is a six-operator, DX7-class FM instrument: 32

@@ -5,6 +5,7 @@ use super::controls::{
 };
 use super::drum::{DrumPlan, DrumVoice};
 use super::fm::{FmPlan, FmVoice};
+use super::pluck::{Pluck, PluckPlan, PluckVoice};
 use super::prepared::{BeatClock, FrameScore, TempoMap};
 use super::score::{Instrument, Score};
 use super::synthwave::{WidePlan, WideVoice};
@@ -91,6 +92,7 @@ struct Plan {
     chip: Option<ChipPlan>,
     drum: Option<DrumPlan>,
     fm: Option<FmPlan>,
+    pluck: Option<PluckPlan>,
     waveform: Waveform,
     attack: u64,
     decay: u64,
@@ -105,6 +107,13 @@ struct Plan {
 impl Plan {
     fn control_base(&self, parameter: ControlParameter) -> Option<f64> {
         use ControlParameter::*;
+        if let Some(pluck) = &self.pluck {
+            return match parameter {
+                Expression => Some(1.0),
+                Pan => Some(pluck.settings.pan as f64 / 100.0),
+                _ => None,
+            };
+        }
         if let Some(fm) = &self.fm {
             let s = &fm.settings;
             let tremolo = (s.operators.iter().flatten()).any(|o| o.amplitude_sensitivity > 0);
@@ -153,9 +162,10 @@ impl Plan {
                 .synthwave
                 .filter(|_| instrument.chip.is_none())
                 .map(|s| WidePlan::new(s, rate, tempo)),
-            voices: match (instrument.synthwave, &instrument.fm) {
-                (Some(s), _) => s.voices as usize,
-                (_, Some(f)) => f.voices as usize,
+            voices: match (instrument.synthwave, &instrument.fm, instrument.pluck) {
+                (Some(s), ..) => s.voices as usize,
+                (_, Some(f), _) => f.voices as usize,
+                (.., Some(p)) => p.voices as usize,
                 _ => 0,
             },
             chip: instrument
@@ -164,6 +174,7 @@ impl Plan {
                 .map(|chip| ChipPlan::new(chip, rate, tempo, ticks)),
             drum: instrument.drum.map(|d| DrumPlan::new(d, rate)),
             fm: instrument.fm.map(|f| FmPlan::new(f, rate, tempo)),
+            pluck: instrument.pluck.map(|p| PluckPlan::new(p, rate)),
             waveform: instrument.waveform,
             attack: samples(e.attack_ms),
             decay: samples(e.decay_ms),
@@ -189,6 +200,7 @@ impl Plan {
         self.release
             .max(self.drum.as_ref().map_or(0, |d| d.frames))
             .max(self.fm.as_ref().map_or(0, |f| f.tail))
+            .max(self.pluck.as_ref().map_or(0, |p| p.tail))
     }
     fn modulated(&self) -> bool {
         self.slide != 0.0 || self.vibrato.is_some() || self.arpeggio.is_some()
@@ -249,6 +261,8 @@ struct Voice {
     drumming: bool,
     fm: FmVoice,
     fming: bool,
+    pluck: PluckVoice,
+    plucking: bool,
     oscillator: Oscillator,
     event: Option<Event>,
     held: bool,
@@ -270,6 +284,8 @@ impl Voice {
             drumming: false,
             fm: FmVoice::new(),
             fming: false,
+            pluck: PluckVoice::default(),
+            plucking: false,
             oscillator: Oscillator::new(aliasing),
             event: None,
             held: false,
@@ -286,7 +302,8 @@ impl Voice {
         let active = self.active();
         let plan = &plans[event.instrument];
         let legato = (plan.wide.as_ref().is_some_and(|p| p.settings.legato)
-            || plan.fm.as_ref().is_some_and(|p| p.settings.legato))
+            || plan.fm.as_ref().is_some_and(|p| p.settings.legato)
+            || plan.pluck.as_ref().is_some_and(|p| p.settings.legato))
             && active
             && self.held
             && self
@@ -309,6 +326,22 @@ impl Voice {
             self.wide.trigger(plan, event.cents, gliding, legato);
         }
         let was_fm = std::mem::replace(&mut self.fming, plan.fm.is_some());
+        let was_pluck = std::mem::replace(&mut self.plucking, plan.pluck.is_some());
+        if let Some(pluck) = &plan.pluck {
+            self.pluck.trigger(
+                pluck,
+                event.cents,
+                event.amplitude,
+                event.velocity,
+                event.note,
+                legato && was_pluck,
+            );
+            self.event = Some(event);
+            self.held = true;
+            self.stage = Stage::Idle;
+            self.drumming = false;
+            return;
+        }
         if let Some(fm) = &plan.fm {
             // Only another FM note leaves a pitch and envelopes to continue from.
             if !was_fm {
@@ -346,6 +379,12 @@ impl Voice {
     fn release(&mut self, plans: &[Plan]) {
         self.held = false;
         self.wide.release();
+        if self.plucking {
+            if let Some(pluck) = self.event.and_then(|e| plans[e.instrument].pluck.as_ref()) {
+                self.pluck.release(pluck);
+            }
+            return;
+        }
         if self.fming {
             if let Some(fm) = self.event.and_then(|e| plans[e.instrument].fm.as_ref()) {
                 self.fm.release(fm);
@@ -447,7 +486,9 @@ impl Voice {
         )
     }
     fn active(&self) -> bool {
-        if self.fming {
+        if self.plucking {
+            self.pluck.active()
+        } else if self.fming {
             self.fm.active()
         } else if self.drumming {
             self.drum.active()
@@ -467,6 +508,16 @@ impl Voice {
             return [0.0; 2];
         };
         let plan = &plans[event.instrument];
+        if let Some(pluck) = &plan.pluck {
+            let expression = controls
+                .and_then(|c| c.get(ControlParameter::Expression))
+                .unwrap_or(1.0);
+            let pan = controls
+                .and_then(|c| c.get(ControlParameter::Pan))
+                .unwrap_or(pluck.settings.pan as f64 / 100.0);
+            let sample = self.pluck.sample(pluck) * plan.volume * expression;
+            return [sample * (1.0 - pan.max(0.0)), sample * (1.0 + pan.min(0.0))];
+        }
         if let Some(fm) = &plan.fm {
             let expression = controls
                 .and_then(|c| c.get(ControlParameter::Expression))
@@ -511,6 +562,31 @@ impl Voice {
     }
 }
 
+/// A track's voice pool. Voices that play plucked strings get a delay line long
+/// enough for the lowest plucked note on the track; nothing allocates later.
+fn pool(
+    events: &[Event],
+    plans: &[Plan],
+    count: usize,
+    rate: u32,
+    aliasing: Aliasing,
+) -> Vec<Voice> {
+    let line = events
+        .iter()
+        .filter(|e| plans[e.instrument].pluck.is_some())
+        .map(|e| Pluck::line_len(rate, e.cents))
+        .max();
+    (0..count)
+        .map(|_| {
+            let mut voice = Voice::new(aliasing);
+            if let Some(len) = line {
+                voice.pluck.allocate(len);
+            }
+            voice
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 struct Track {
     events: Vec<Event>,
@@ -534,6 +610,7 @@ impl Track {
                 voice.held = false;
                 voice.level = 0.0;
                 voice.fming = false;
+                voice.plucking = false;
             }
             let voices = &mut self.poly[..limit];
             let slot = voices.iter().position(|v| !v.active()).unwrap_or_else(|| {
@@ -682,6 +759,7 @@ impl Synth {
                     .map(|e| plans[e.instrument].voices)
                     .max()
                     .unwrap_or(0);
+                let poly = pool(&events, &plans, poly_count, sample_rate, options.aliasing);
                 let poly_carry = events
                     .iter()
                     .filter(|e| {
@@ -698,9 +776,7 @@ impl Synth {
                     loop_next,
                     loop_carry,
                     voice: Voice::new(options.aliasing),
-                    poly: (0..poly_count)
-                        .map(|_| Voice::new(options.aliasing))
-                        .collect(),
+                    poly,
                     poly_carry,
                 }
             })
@@ -808,6 +884,7 @@ impl Synth {
                     .map(|e| plans[e.instrument].voices)
                     .max()
                     .unwrap_or(0);
+                let poly = pool(&events, &plans, count, rate, options.aliasing);
                 Track {
                     events,
                     next: 0,
@@ -815,7 +892,7 @@ impl Synth {
                     loop_carry: None,
                     poly_carry: Vec::new(),
                     voice: Voice::new(options.aliasing),
-                    poly: (0..count).map(|_| Voice::new(options.aliasing)).collect(),
+                    poly,
                 }
             })
             .collect();
@@ -1034,7 +1111,10 @@ impl Synth {
             track.next = 0;
             track.voice = Voice::new(self.aliasing);
             for voice in &mut track.poly {
-                *voice = Voice::new(self.aliasing);
+                let mut fresh = Voice::new(self.aliasing);
+                fresh.pluck = std::mem::take(&mut voice.pluck);
+                fresh.pluck.clear();
+                *voice = fresh;
             }
         }
         self.loops_left = self.loops;

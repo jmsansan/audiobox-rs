@@ -401,6 +401,8 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     let mut chip_options = Vec::new();
     let mut wide_options = Vec::new();
     let mut chip_wave_key = None;
+    let mut pluck: Option<super::Pluck> = None;
+    let mut pluck_options = Vec::new();
     loop {
         let (pos, word) = cursor.word();
         if word.is_empty() {
@@ -439,6 +441,14 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
             }
             key if chip::is_key(key) => {
                 chip_options.push((key.to_owned(), value.to_owned(), value_pos))
+            }
+            "pluck" => match value {
+                "on" => pluck = Some(super::Pluck::default()),
+                "off" => pluck = None,
+                _ => return Err(value_pos.syntax("pluck must be on or off")),
+            },
+            key if key.starts_with("pluck-") => {
+                pluck_options.push((key.to_owned(), value.to_owned(), value_pos))
             }
             "drum" => {
                 drum_kind = Some(match value {
@@ -562,6 +572,61 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     } else if drum_kit.is_some() || !drum_options.is_empty() {
         return Err(name_pos.invalid("kit and drum parameters require drum=KIND"));
     }
+    match pluck.as_mut() {
+        Some(settings) => {
+            for (key, value, pos) in pluck_options {
+                let number = |range: std::ops::RangeInclusive<i64>, what: &str| -> Parsed<i64> {
+                    match value.trim().parse::<i64>() {
+                        Ok(v) if range.contains(&v) => Ok(v),
+                        _ => Err(pos.invalid(format!(
+                            "{what} must be {}..={}, not {value}",
+                            range.start(),
+                            range.end()
+                        ))),
+                    }
+                };
+                match key.as_str() {
+                    "pluck-voices" => settings.voices = number(1..=16, "pluck-voices")? as u8,
+                    "pluck-decay" => settings.decay_ms = number(10..=60_000, "pluck-decay")? as u32,
+                    "pluck-tracking" => {
+                        settings.tracking = number(0..=100, "pluck-tracking")? as u8
+                    }
+                    "pluck-tone" => settings.tone = number(0..=100, "pluck-tone")? as u8,
+                    "pluck-brightness" => {
+                        settings.brightness = number(0..=100, "pluck-brightness")? as u8
+                    }
+                    "pluck-position" => settings.position = number(0..=50, "pluck-position")? as u8,
+                    "pluck-release" => {
+                        settings.release_ms = number(1..=10_000, "pluck-release")? as u32
+                    }
+                    "pluck-pan" => settings.pan = number(-100..=100, "pluck-pan")? as i8,
+                    "pluck-glide" => settings.glide_ms = number(0..=60_000, "pluck-glide")? as u32,
+                    "pluck-seed" => {
+                        settings.seed = number(0..=u32::MAX as i64, "pluck-seed")? as u32
+                    }
+                    "pluck-legato" => {
+                        settings.legato = match value.as_str() {
+                            "on" => true,
+                            "off" => false,
+                            _ => return Err(pos.syntax("pluck-legato must be on or off")),
+                        }
+                    }
+                    _ => {
+                        let key_pos = Pos {
+                            column: pos.column - key.chars().count() - 1,
+                            ..pos
+                        };
+                        return Err(key_pos.syntax(format!("Unknown instrument key {key}")));
+                    }
+                }
+            }
+        }
+        None if !pluck_options.is_empty() => {
+            return Err(name_pos.invalid("pluck parameters require pluck=on"));
+        }
+        None => {}
+    }
+    instrument.pluck = pluck;
     instrument.waveform = match wave {
         "pulse" => Waveform::Pulse(match &duties {
             Some((list, _)) => list[0],
