@@ -94,4 +94,4 @@ to justify #134 is the owner's listening decision.
 
 | Date | Material | Finding |
 | --- | --- | --- |
-| | the fixtures above | pending |
+| 2026-12-03 | the fixtures above | the plucked string "sounds like a guitar" ("suena muy bien la guitarra, suena a guitarra"): go for #134. |

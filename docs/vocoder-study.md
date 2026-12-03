@@ -104,4 +104,4 @@ realtime keyed effect after #123. If not, nothing is added.
 
 | Date | Material | Finding |
 | --- | --- | --- |
-| | the fixtures above | pending |
+| 2026-12-03 | the fixtures above | not needed in the short term: the owner plans synthetic voices for games, not vocoding. No implementation issue is opened; the study stays as the reference if that changes. |
