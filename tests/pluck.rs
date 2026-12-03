@@ -1,7 +1,7 @@
 //! The plucked-string voice (#134): tuning, decay and brightness controls,
 //! determinism and diagnostics.
 #![cfg(feature = "synth")]
-use audiobox::synth::{Instrument, Pluck, RenderOptions, Score, Synth};
+use audiobox::synth::{Instrument, Length, Pitch, Pluck, RenderOptions, Score, Synth};
 use audiobox::{Audio, ErrorCode};
 
 const RATE: u32 = 48_000;
@@ -329,17 +329,37 @@ fn second_review_regressions() {
     assert!(rms(&s[r * 2..r * 2 + r / 10]) > 1e-3);
     // A fast slide far down keeps moving: no stretch of the output is frozen.
     let audio = render(
-        "tempo 120\ninstrument s pluck=on pluck-voices=1 pluck-legato=on pluck-glide=10 pluck-decay=20000\nchannel a=@s o4 a32 o0 c4",
+        "tempo 240\ninstrument s pluck=on pluck-voices=1 pluck-legato=on pluck-glide=10 pluck-decay=20000\nchannel a=@s o6 a64 o0 c4",
     );
     let s = samples(&audio);
-    let change = r / 16;
+    // The slide starts after 750 frames of a 109-frame string, far short of the
+    // 2,935 frames the target period needs.
+    let change = 750;
     for block in s[change..change + r / 5].chunks(r / 100) {
         let range = block.iter().fold(f32::MIN, |m, &v| m.max(v))
             - block.iter().fold(f32::MAX, |m, &v| m.min(v));
         assert!(range > 1e-3, "{range}");
     }
-    // A release far shorter than the period still fades over its own length.
-    let audio = render("tempo 120\ninstrument s pluck=on pluck-release=1\nchannel a=@s o0 c4");
+    // A release far shorter than the period still fades over its own length, even
+    // when the loop gain for it underflows to zero (MIDI 0, a 5,870-frame period).
+    let mut score = Score::new(120, 48).unwrap();
+    let i = score
+        .add_instrument(
+            "s",
+            Instrument::pluck(Pluck {
+                release_ms: 1,
+                ..Pluck::default()
+            }),
+        )
+        .unwrap();
+    score
+        .channel("a")
+        .unwrap()
+        .instrument(i)
+        .unwrap()
+        .note(Pitch::new(0).unwrap(), Length::QUARTER)
+        .unwrap();
+    let audio = score.render(RATE).unwrap();
     let s = samples(&audio);
     let off = r / 2;
     assert!(rms(&s[off..off + 20]) > 1e-4, "{}", rms(&s[off..off + 20]));
