@@ -58,7 +58,7 @@ fn cents(hz: f64, midi: u8) -> f64 {
 
 #[test]
 fn pitch_is_within_a_cent_across_the_range() {
-    for midi in (28..=96).step_by(5) {
+    for midi in (28..=96).step_by(4) {
         let audio = render(&format!(
             "instrument s pluck=on pluck-decay=20000 pluck-tracking=0\nchannel a=@s {}1",
             note(midi)
@@ -215,7 +215,7 @@ fn renders_are_deterministic_and_chunk_independent() {
             hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
         }
     }
-    assert_eq!(hash, 0xb9d8_4d43_52f3_e409, "{hash:#018x}");
+    assert_eq!(hash, 0x94f7_47e1_0ca9_e781, "{hash:#018x}");
     // Each note mixes its index into the seed: repeated notes are not identical.
     let audio = render("tempo 120\ninstrument s pluck=on\nchannel a=@s l4 o3 a a");
     let s = samples(&audio);
@@ -267,4 +267,52 @@ fn diagnostics() {
         ErrorCode::InvalidArgument
     );
     assert!(Instrument::pluck(Pluck::default()).validate().is_ok());
+}
+
+#[test]
+fn review_regressions() {
+    let r = RATE as usize;
+    // Lowering the voice limit retires the chord's other voices: they do not keep
+    // ringing through the rest that follows.
+    let audio = render(
+        "instrument a pluck=on pluck-voices=3 pluck-decay=20000\ninstrument b pluck=on pluck-voices=1\nchannel x=@a o3 {c e g}4 @b c4 r1",
+    );
+    let s = samples(&audio);
+    assert!(rms(&s[r * 2..]) < 1e-5, "{}", rms(&s[r * 2..]));
+    // A note whose period is below three samples still sounds alone on a track.
+    let score = Score::parse("instrument s pluck=on\nchannel a=@s o8 c4").unwrap();
+    let high = score.render(8_000).unwrap();
+    assert!(rms(high.channel_data(0).unwrap()) > 1e-3);
+    // A fast downward slide past the string's history keeps sounding.
+    let audio = render(
+        "tempo 120\ninstrument s pluck=on pluck-voices=1 pluck-legato=on pluck-glide=10\nchannel a=@s o4 a32 o0 c4",
+    );
+    let s = samples(&audio);
+    let change = r / 16;
+    for block in s[change..change + r / 10].chunks(r / 100) {
+        assert!(rms(block) > 1e-3, "{}", rms(block));
+    }
+    // A held, lossless high note does not settle on a DC offset.
+    let audio = render(
+        "tempo 60\ninstrument s pluck=on pluck-decay=60000 pluck-tone=0\nchannel a=@s o7 c1^1",
+    );
+    let s = samples(&audio);
+    let tail = &s[r * 7 / 4..r * 2];
+    let mean = tail.iter().map(|&v| v as f64).sum::<f64>() / tail.len() as f64;
+    assert!(mean.abs() < 1e-4, "{mean}");
+    // A release shorter than the period fades rather than cuts.
+    let audio = render("tempo 120\ninstrument s pluck=on pluck-release=1\nchannel a=@s o0 c4");
+    let s = samples(&audio);
+    let peak = s.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    let end = s[s.len() - 4..].iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    assert!(end < peak * 1e-3, "{end} {peak}");
+    // Keys that do not apply to a plucked string are refused even at defaults.
+    for key in ["wave=pulse", "adsr=0,0,100,0", "slide=0", "voices=2"] {
+        let text = format!("instrument s pluck=on {key}\nchannel a=@s c");
+        assert_eq!(
+            Score::parse(&text).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{key}"
+        );
+    }
 }

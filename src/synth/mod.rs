@@ -263,8 +263,8 @@
 //! and ADSR, for guitar, plucked bass, harp or koto-like parts. A seeded noise burst,
 //! one period long, circulates in a delay line tuned to the note, through a
 //! linear-phase loop filter that damps the high partials faster than the
-//! fundamental. Only `volume` combines with it; other sources and melodic
-//! modulation keys are rejected.
+//! fundamental. Only `volume` combines with it; any other instrument key is
+//! rejected, even at its default value.
 //!
 //! | Key | Value | Default |
 //! | --- | --- | --- |
@@ -281,22 +281,31 @@
 //! | `pluck-seed` | Excitation seed, 0..=4294967295; each note mixes in its index | `1` |
 //!
 //! - **Tuning.** The loop is one period long: the filter's fixed one-sample delay
-//!   plus a delay line read by third-order Lagrange interpolation. Measured pitch is
-//!   within 1 cent of the note from E1 to C7 at 48 kHz. Notes above a third of the
-//!   sample rate play at that third.
+//!   plus a delay line read by third-order Lagrange interpolation. With decays of a
+//!   second or more, measured pitch is within 1 cent of the note from E1 to C7 at
+//!   48 kHz. Heavy damping detunes slightly: high notes with very short decays and a
+//!   dull tone play a few cents flat (about 2.4 cents at C7 with `pluck-decay=10
+//!   pluck-tone=0`). Notes above a third of the sample rate play at that third.
 //! - **Decay.** The loop gain makes the fundamental's 60 dB fall take the requested
 //!   time, compensating the filter's loss at that frequency, and never exceeds 1.
 //!   With a dull `pluck-tone` on high notes the filter alone can decay faster than
-//!   requested. After note-off the voice ends 1.5 release times later (−90 dB);
-//!   that is the instrument's tail.
+//!   requested. After note-off both the loop and an output envelope fall 60 dB per
+//!   release time, so a release shorter than the period fades rather than cuts; the
+//!   voice ends 1.5 release times later (−90 dB), the instrument's tail. A 5 Hz DC
+//!   blocker on the output keeps an almost lossless loop from drifting.
 //! - **Velocity** sets both level and the burst's brightness. The pick position is
 //!   a comb around the burst's period that cancels the harmonics with a node there.
 //! - **Legato** with `pluck-glide` slides the delay length in cents, so a slide stays
-//!   in tune; without glide the pitch changes at once, like a hammer-on.
+//!   in tune; without glide the pitch changes at once, like a hammer-on. A legato
+//!   note keeps the level and brightness of the pluck that started the string; its
+//!   own velocity is ignored. A slide down cannot read older than the string's own
+//!   history, so right after a pluck a long downward slide reaches its pitch once
+//!   the string has run that long.
 //! - **Cost and memory.** Each voice owns a delay line one period of the lowest
 //!   plucked note on its channel, allocated when the synth is prepared; `fill` and
-//!   `reset` allocate nothing. A pluck writes one period into the line at the note's
-//!   start. In the guitar study's phrase the voice costs about 1% of one desktop core
+//!   `reset` allocate nothing. A pluck writes one period into the line at the voice's
+//!   next sample; only the last trigger of a frame on a voice is excited, so a frame
+//!   costs at most one period of work per voice. In the guitar study's phrase the voice costs about 1% of one desktop core
 //!   at 48 kHz.
 //! - Velocity, controls ([`ControlParameter::Expression`] and
 //!   [`ControlParameter::Pan`]) and chords follow the synthwave rules. Inharmonic

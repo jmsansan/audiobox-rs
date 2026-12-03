@@ -107,7 +107,8 @@ impl Pluck {
     /// The longest loop a note at `cents` needs, in samples: its period plus room
     /// for the interpolator.
     pub(super) fn line_len(rate: u32, cents: f64) -> usize {
-        (rate as f64 / cents_to_hz(cents)).ceil() as usize + 4
+        // The same clamp as `PluckPlan::delay`, so the highest notes fit too.
+        (rate as f64 / cents_to_hz(cents)).max(3.0).ceil() as usize + 4
     }
 }
 
@@ -120,6 +121,10 @@ pub(super) struct PluckPlan {
     glide: u64,
     /// Frames a note sounds after note-off.
     pub tail: u64,
+    /// Per-sample output envelope factor after note-off: 60 dB per release time.
+    release_step: f64,
+    /// Pole of the output DC blocker, about 5 Hz.
+    dc: f64,
 }
 impl PluckPlan {
     pub fn new(settings: Pluck, rate: u32) -> Self {
@@ -130,6 +135,8 @@ impl PluckPlan {
             b: 0.02 + 0.23 * (1.0 - settings.tone as f64 / 100.0),
             glide: (settings.glide_ms as u64 * rate as u64).div_ceil(1000),
             tail: (settings.release_ms as f64 * RELEASE_TAILS * r / 1000.0).ceil() as u64,
+            release_step: exp2(-LOG2_THOUSAND / (settings.release_ms as f64 / 1000.0 * r)),
+            dc: 1.0 - 2.0 * std::f64::consts::PI * 5.0 / r,
         }
     }
     /// The delay-line length for `cents`: one period less the filter's one sample.
@@ -157,6 +164,13 @@ impl PluckPlan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Pending {
+    cents: f64,
+    velocity: u8,
+    note: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct PluckVoice {
     /// The string: a circular delay line, allocated when the synth is prepared.
@@ -164,6 +178,12 @@ pub(super) struct PluckVoice {
     /// One period of the excitation, shaped before it is written to the line.
     shape: Vec<f64>,
     write: usize,
+    /// Samples behind the write head that belong to the current string; reads
+    /// never reach further back.
+    valid: usize,
+    /// A pluck waiting for the voice's next sample. Only the last trigger in a frame
+    /// is excited, so a frame costs at most one period of work per voice.
+    pending: Option<Pending>,
     /// The previous two loop samples, for the filter.
     history: [f64; 2],
     cents: f64,
@@ -174,7 +194,11 @@ pub(super) struct PluckVoice {
     glide_at: u64,
     loop_gain: f64,
     released: Option<u64>,
+    /// Output envelope: 1 while held, falling 60 dB per release time after note-off.
+    envelope: f64,
     amplitude: f64,
+    /// Output DC blocker state: previous input and output.
+    dc: [f64; 2],
 }
 impl PluckVoice {
     /// Prepares the line for notes down to the lowest one it will play.
@@ -184,7 +208,7 @@ impl PluckVoice {
             self.shape = vec![0.0; len];
         }
     }
-    /// Keeps the line's memory and forgets everything else.
+    /// Keeps the line's memory and forgets everything else, silencing the voice.
     pub fn clear(&mut self) {
         let line = std::mem::take(&mut self.line);
         let shape = std::mem::take(&mut self.shape);
@@ -195,8 +219,11 @@ impl PluckVoice {
         };
     }
     pub fn active(&self) -> bool {
-        self.loop_gain > 0.0 && self.released.is_none_or(|age| age > 0)
+        self.pending.is_some()
+            || (self.loop_gain > 0.0 && self.released.is_none_or(|left| left > 0))
     }
+    /// Starts a note. Legato on a sounding string keeps its level and brightness
+    /// (the new note's velocity is ignored) and moves only its pitch.
     pub fn trigger(
         &mut self,
         plan: &PluckPlan,
@@ -206,11 +233,12 @@ impl PluckVoice {
         note: usize,
         legato: bool,
     ) {
-        if legato && self.active() {
+        if legato && self.pending.is_none() && self.active() {
             self.from_cents = self.cents;
             self.target_cents = cents;
             self.glide_at = 0;
             self.released = None;
+            self.envelope = 1.0;
             self.loop_gain = plan.held_gain(cents);
             if plan.glide == 0 {
                 self.cents = cents;
@@ -218,29 +246,39 @@ impl PluckVoice {
             }
             return;
         }
-        let s = plan.settings;
-        let delay = plan.delay(cents);
-        let len = self.line.len();
         // Too short only if allocation missed this note: stay silent rather than panic.
-        if len < delay.ceil() as usize + 4 {
-            self.loop_gain = 0.0;
+        if self.line.len() < plan.delay(cents).ceil() as usize + 4 {
+            self.clear();
             return;
         }
-        self.line.fill(0.0);
+        self.amplitude = amplitude;
+        self.pending = Some(Pending {
+            cents,
+            velocity,
+            note,
+        });
+    }
+    /// Writes the burst for a pending pluck: one period, so its cost is bounded.
+    fn excite(&mut self, plan: &PluckPlan, p: Pending) {
+        let s = plan.settings;
+        let delay = plan.delay(p.cents);
+        let len = self.line.len();
         self.history = [0.0; 2];
+        self.dc = [0.0; 2];
         self.write = 0;
-        self.cents = cents;
-        self.from_cents = cents;
-        self.target_cents = cents;
+        self.cents = p.cents;
+        self.from_cents = p.cents;
+        self.target_cents = p.cents;
         self.delay = delay;
         self.glide_at = plan.glide;
         self.released = None;
-        self.amplitude = amplitude;
-        self.loop_gain = plan.held_gain(cents);
+        self.envelope = 1.0;
+        self.loop_gain = plan.held_gain(p.cents);
         // The burst fills the samples the first period will read.
         let burst = delay.ceil() as usize + 3;
-        let mut random = (s.seed ^ (note as u32).wrapping_mul(0x9e37_79b9)).max(1);
-        let velocity = velocity as f64 / 127.0;
+        self.valid = burst;
+        let mut random = (s.seed ^ (p.note as u32).wrapping_mul(0x9e37_79b9)).max(1);
+        let velocity = p.velocity as f64 / 127.0;
         let smooth = 0.03 + 0.97 * (s.brightness as f64 / 100.0) * (0.2 + 0.8 * velocity);
         // One period of noise, low-passed as a loop so that it repeats seamlessly:
         // the first pass only settles the filter.
@@ -264,36 +302,46 @@ impl PluckVoice {
         // Pick position: a comb, around the period, that cancels the harmonics with a
         // node at the pick. Positions in the line run backwards from the write head.
         let pick = (s.position as f64 / 100.0 * period as f64).round() as usize;
+        let mean = shape.iter().sum::<f64>() / period as f64;
+        let comb_mean = if pick > 0 { mean } else { 0.0 };
+        let mut peak = 0.0f64;
         for i in 0..burst {
             let comb = if pick > 0 {
                 shape[(i + pick) % period]
             } else {
                 0.0
             };
-            self.line[len - 1 - i] = shape[i % period] - comb;
+            // The period's mean is removed exactly, so the loop starts without DC.
+            let value = shape[i % period] - mean - (comb - comb_mean);
+            peak = peak.max(value.abs());
+            self.line[len - 1 - i] = value;
         }
-        let range = len - burst..len;
-        let mean = self.line[range.clone()].iter().sum::<f64>() / burst as f64;
-        let peak = self.line[range.clone()]
-            .iter()
-            .fold(0.0f64, |peak, v| peak.max((v - mean).abs()));
         let scale = if peak > 0.0 { 1.0 / peak } else { 0.0 };
-        for value in &mut self.line[range] {
-            *value = (*value - mean) * scale;
+        for value in &mut self.line[len - burst..] {
+            *value *= scale;
         }
     }
     pub fn release(&mut self, plan: &PluckPlan) {
-        if self.released.is_none() && self.loop_gain > 0.0 {
+        if self.released.is_none() && self.active() {
             self.released = Some(plan.tail.max(1));
             self.loop_gain = plan.released_gain(self.target_cents);
         }
     }
     pub fn sample(&mut self, plan: &PluckPlan) -> f64 {
+        if let Some(p) = self.pending.take() {
+            let released = self.released.is_some();
+            self.excite(plan, p);
+            // A note released in the frame it started still plays its release.
+            if released {
+                self.release(plan);
+            }
+        }
         if !self.active() {
             return 0.0;
         }
         if let Some(left) = &mut self.released {
             *left -= 1;
+            self.envelope *= plan.release_step;
         }
         if self.glide_at < plan.glide {
             self.glide_at += 1;
@@ -301,8 +349,10 @@ impl PluckVoice {
             self.cents = self.from_cents + (self.target_cents - self.from_cents) * t;
             self.delay = plan.delay(self.cents);
         }
-        let delay = self.delay;
         let len = self.line.len();
+        // A downward slide cannot read older than the string's own history: the
+        // pitch follows as fast as the history grows, one sample per sample.
+        let delay = self.delay.min(self.valid as f64 - 3.0);
         let whole = delay.floor();
         let d = delay - whole;
         let whole = whole as usize;
@@ -317,9 +367,14 @@ impl PluckVoice {
         self.history = [value, self.history[0]];
         self.line[self.write] = filtered * self.loop_gain;
         self.write = (self.write + 1) % len;
+        self.valid = (self.valid + 1).min(len);
         if self.released == Some(0) {
             self.loop_gain = 0.0;
         }
-        value * self.amplitude
+        // A one-pole DC blocker at about 5 Hz keeps rounding drift in a lossless
+        // loop out of the output.
+        let out = value - self.dc[0] + plan.dc * self.dc[1];
+        self.dc = [value, out];
+        out * self.amplitude * self.envelope
     }
 }
