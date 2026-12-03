@@ -29,6 +29,10 @@ slides to E4. It is played three ways:
   averaged on every pass, so highs die first, as on a string. The delay changes
   during a slide, and the string is damped fast at the note's end, as when a fret is
   released.
+- **`engine`**: the engine's plucked-string voice of #134 (`pluck=on`), added after the
+  owner's go: the riff's last two notes use a mono legato instrument, so the slide
+  needs no new pluck. It is the prototype made a score instrument, with a tuned
+  linear-phase loop filter, pitch tracking for decay and pick position.
 - **`sampled`**: one plucked A2 used as a recorded sample, repitched for every note by
   playback rate (`Audio::speed`, as the mixer's `rate` and `pitch` do).
 

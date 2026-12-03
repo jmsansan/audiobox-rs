@@ -85,6 +85,20 @@ channel lead=@lead r1 r1 r1 r1 o3 l8 a >c d d2 e4",
     Ok(audio.all_channels()[0].clone())
 }
 
+/// The engine's plucked-string voice (#134) playing the phrase. The riff's last two
+/// notes switch to a mono legato instrument, so the D slides to E without a new pluck.
+fn engine() -> audiobox::Result<Vec<f32>> {
+    let score = Score::parse(
+        "tempo 120
+instrument gtr pluck=on pluck-voices=3 pluck-decay=3000 pluck-brightness=80 pluck-release=120
+instrument slide pluck=on pluck-voices=1 pluck-legato=on pluck-glide=250 pluck-decay=3000 pluck-brightness=80 pluck-release=150
+channel chords=@gtr l2 o2 {e b >e} o2 {g >d g} o2 {a >e a} o3 {c g >c}
+channel lead=@gtr r1 r1 r1 r1 o3 l8 a >c d @slide d2 e4",
+    )?;
+    let audio = score.render_with(RATE, &RenderOptions::default())?;
+    Ok(audio.all_channels()[0].clone())
+}
+
 /// One plucked string: a noise burst through a delay line of one period, averaged
 /// and damped on every pass. Velocity brightens the burst; a slide changes the
 /// delay's length; the note's end damps the string fast, as a released fret does.
@@ -332,6 +346,7 @@ fn main() -> audiobox::Result<()> {
     let sources = [
         ("oscillator", timed(&mut || oscillator())?),
         ("plucked", timed(&mut || Ok(plucked(&notes, total)))?),
+        ("engine", timed(&mut || engine())?),
         ("sampled", timed(&mut || sampled(&notes, total))?),
     ];
     for (name, (clean, cost)) in &sources {

@@ -1,0 +1,325 @@
+//! A plucked-string voice: Karplus–Strong with a tuned, linear-phase loop filter.
+
+use crate::math::{cents_to_hz, cos_turns, exp2};
+use crate::{Error, Result};
+
+/// The plucked-string decay reference, A2, in cents from A4.
+const DECAY_REFERENCE_CENTS: f64 = -2400.0;
+/// Release tails end this many T60s after note-off (−90 dB).
+const RELEASE_TAILS: f64 = 1.5;
+/// `log2(1000)`: a T60 is a factor of 1000 in amplitude.
+const LOG2_THOUSAND: f64 = 9.965_784_284_662_087;
+
+/// A plucked string (Karplus–Strong), instead of the waveform and ADSR. Only
+/// `volume` applies besides it; see [`Instrument::pluck`](super::Instrument::pluck).
+///
+/// A seeded noise burst, one period long, is shaped by velocity, brightness and
+/// pick position, then circulates in a delay line tuned to the note. A loop filter
+/// damps the high partials faster than the fundamental, as on a real string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pluck {
+    /// Voice slots, 1..=16, allocated like synthwave voices. Default 6.
+    pub voices: u8,
+    /// Time for the fundamental to fall 60 dB while held, at A2 (110 Hz),
+    /// 10..=60000 ms. Default 4000.
+    pub decay_ms: u32,
+    /// How much shorter higher notes ring, 0..=100 percent: the decay scales by
+    /// `(110 Hz / f) ^ (tracking / 100)`. Default 50.
+    pub tracking: u8,
+    /// How long the high partials ring relative to the fundamental, 0..=100.
+    /// Low values give a dull, nylon-like string. Default 60.
+    pub tone: u8,
+    /// Brightness of the pluck at full velocity, 0..=100. Softer notes are darker.
+    /// Default 70.
+    pub brightness: u8,
+    /// Pick position as a percentage of the string from the bridge, 0..=50. It
+    /// removes the harmonics with a node there. Zero leaves the burst unshaped.
+    /// Default 12.
+    pub position: u8,
+    /// Time to fall 60 dB after note-off, 1..=10000 ms, as when a fretted note is
+    /// released. Default 100.
+    pub release_ms: u32,
+    /// Whole-voice pan, -100..=100 percent.
+    pub pan: i8,
+    /// Slide time between legato notes, 0..=60000 ms. Requires `legato`.
+    pub glide_ms: u32,
+    /// A note starting as the previous one ends continues the string without a new
+    /// pluck: a hammer-on, or a slide with `glide_ms`. Requires `voices == 1`.
+    pub legato: bool,
+    /// Excitation seed. Each note mixes in its own index, so repeated notes differ.
+    pub seed: u32,
+}
+impl Default for Pluck {
+    fn default() -> Self {
+        Self {
+            voices: 6,
+            decay_ms: 4000,
+            tracking: 50,
+            tone: 60,
+            brightness: 70,
+            position: 12,
+            release_ms: 100,
+            pan: 0,
+            glide_ms: 0,
+            legato: false,
+            seed: 1,
+        }
+    }
+}
+impl Pluck {
+    pub fn validate(&self) -> Result<()> {
+        let checks = [
+            (
+                (1..=16).contains(&self.voices),
+                "Pluck voices must be 1..=16",
+            ),
+            (
+                (10..=60_000).contains(&self.decay_ms),
+                "Pluck decay must be 10..=60000 ms",
+            ),
+            (self.tracking <= 100, "Pluck tracking must be 0..=100"),
+            (self.tone <= 100, "Pluck tone must be 0..=100"),
+            (self.brightness <= 100, "Pluck brightness must be 0..=100"),
+            (self.position <= 50, "Pluck position must be 0..=50"),
+            (
+                (1..=10_000).contains(&self.release_ms),
+                "Pluck release must be 1..=10000 ms",
+            ),
+            (
+                (-100..=100).contains(&self.pan),
+                "Pluck pan must be -100..=100",
+            ),
+            (self.glide_ms <= 60_000, "Pluck glide must be 0..=60000 ms"),
+            (
+                self.glide_ms == 0 || self.legato,
+                "Pluck glide requires legato",
+            ),
+            (
+                !self.legato || self.voices == 1,
+                "Pluck legato requires voices=1",
+            ),
+        ];
+        match checks.into_iter().find(|(ok, _)| !ok) {
+            Some((_, message)) => Err(Error::invalid(message)),
+            None => Ok(()),
+        }
+    }
+    /// The longest loop a note at `cents` needs, in samples: its period plus room
+    /// for the interpolator.
+    pub(super) fn line_len(rate: u32, cents: f64) -> usize {
+        (rate as f64 / cents_to_hz(cents)).ceil() as usize + 4
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PluckPlan {
+    pub settings: Pluck,
+    rate: f64,
+    /// Outer taps of the loop filter `[b, 1 - 2b, b]`, 0.02..=0.25.
+    b: f64,
+    glide: u64,
+    /// Frames a note sounds after note-off.
+    pub tail: u64,
+}
+impl PluckPlan {
+    pub fn new(settings: Pluck, rate: u32) -> Self {
+        let r = rate as f64;
+        Self {
+            settings,
+            rate: r,
+            b: 0.02 + 0.23 * (1.0 - settings.tone as f64 / 100.0),
+            glide: (settings.glide_ms as u64 * rate as u64).div_ceil(1000),
+            tail: (settings.release_ms as f64 * RELEASE_TAILS * r / 1000.0).ceil() as u64,
+        }
+    }
+    /// The delay-line length for `cents`: one period less the filter's one sample.
+    /// Notes above a third of the sample rate play at that third.
+    fn delay(&self, cents: f64) -> f64 {
+        (self.rate / cents_to_hz(cents)).max(3.0) - 1.0
+    }
+    /// Loop gain for a 60 dB fall over `t60` seconds at `cents`, compensating the
+    /// filter's loss at the fundamental. At most 1, so the loop cannot grow.
+    fn gain(&self, cents: f64, t60: f64) -> f64 {
+        let period = self.delay(cents) + 1.0;
+        let periods = t60 * self.rate / period;
+        let response = 1.0 - 2.0 * self.b + 2.0 * self.b * cos_turns(1.0 / period);
+        (exp2(-LOG2_THOUSAND / periods) / response).min(1.0)
+    }
+    fn held_gain(&self, cents: f64) -> f64 {
+        let s = self.settings;
+        let octaves = (cents - DECAY_REFERENCE_CENTS) / 1200.0;
+        let t60 = s.decay_ms as f64 / 1000.0 * exp2(-octaves * s.tracking as f64 / 100.0);
+        self.gain(cents, t60.max(0.001))
+    }
+    fn released_gain(&self, cents: f64) -> f64 {
+        self.gain(cents, self.settings.release_ms as f64 / 1000.0)
+            .min(self.held_gain(cents))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct PluckVoice {
+    /// The string: a circular delay line, allocated when the synth is prepared.
+    line: Vec<f64>,
+    /// One period of the excitation, shaped before it is written to the line.
+    shape: Vec<f64>,
+    write: usize,
+    /// The previous two loop samples, for the filter.
+    history: [f64; 2],
+    cents: f64,
+    from_cents: f64,
+    target_cents: f64,
+    /// The delay-line length at `cents`, recomputed only while gliding.
+    delay: f64,
+    glide_at: u64,
+    loop_gain: f64,
+    released: Option<u64>,
+    amplitude: f64,
+}
+impl PluckVoice {
+    /// Prepares the line for notes down to the lowest one it will play.
+    pub fn allocate(&mut self, len: usize) {
+        if self.line.len() < len {
+            self.line = vec![0.0; len];
+            self.shape = vec![0.0; len];
+        }
+    }
+    /// Keeps the line's memory and forgets everything else.
+    pub fn clear(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        let shape = std::mem::take(&mut self.shape);
+        *self = Self {
+            line,
+            shape,
+            ..Self::default()
+        };
+    }
+    pub fn active(&self) -> bool {
+        self.loop_gain > 0.0 && self.released.is_none_or(|age| age > 0)
+    }
+    pub fn trigger(
+        &mut self,
+        plan: &PluckPlan,
+        cents: f64,
+        amplitude: f64,
+        velocity: u8,
+        note: usize,
+        legato: bool,
+    ) {
+        if legato && self.active() {
+            self.from_cents = self.cents;
+            self.target_cents = cents;
+            self.glide_at = 0;
+            self.released = None;
+            self.loop_gain = plan.held_gain(cents);
+            if plan.glide == 0 {
+                self.cents = cents;
+                self.delay = plan.delay(cents);
+            }
+            return;
+        }
+        let s = plan.settings;
+        let delay = plan.delay(cents);
+        let len = self.line.len();
+        // Too short only if allocation missed this note: stay silent rather than panic.
+        if len < delay.ceil() as usize + 4 {
+            self.loop_gain = 0.0;
+            return;
+        }
+        self.line.fill(0.0);
+        self.history = [0.0; 2];
+        self.write = 0;
+        self.cents = cents;
+        self.from_cents = cents;
+        self.target_cents = cents;
+        self.delay = delay;
+        self.glide_at = plan.glide;
+        self.released = None;
+        self.amplitude = amplitude;
+        self.loop_gain = plan.held_gain(cents);
+        // The burst fills the samples the first period will read.
+        let burst = delay.ceil() as usize + 3;
+        let mut random = (s.seed ^ (note as u32).wrapping_mul(0x9e37_79b9)).max(1);
+        let velocity = velocity as f64 / 127.0;
+        let smooth = 0.03 + 0.97 * (s.brightness as f64 / 100.0) * (0.2 + 0.8 * velocity);
+        // One period of noise, low-passed as a loop so that it repeats seamlessly:
+        // the first pass only settles the filter.
+        let period = ((delay + 1.0).round() as usize).clamp(1, len);
+        let shape = &mut self.shape[..period];
+        for value in shape.iter_mut() {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            *value = random as f64 / u32::MAX as f64 * 2.0 - 1.0;
+        }
+        let mut low = 0.0;
+        for pass in 0..2 {
+            for value in shape.iter_mut() {
+                low += smooth * (*value - low);
+                if pass == 1 {
+                    *value = low;
+                }
+            }
+        }
+        // Pick position: a comb, around the period, that cancels the harmonics with a
+        // node at the pick. Positions in the line run backwards from the write head.
+        let pick = (s.position as f64 / 100.0 * period as f64).round() as usize;
+        for i in 0..burst {
+            let comb = if pick > 0 {
+                shape[(i + pick) % period]
+            } else {
+                0.0
+            };
+            self.line[len - 1 - i] = shape[i % period] - comb;
+        }
+        let range = len - burst..len;
+        let mean = self.line[range.clone()].iter().sum::<f64>() / burst as f64;
+        let peak = self.line[range.clone()]
+            .iter()
+            .fold(0.0f64, |peak, v| peak.max((v - mean).abs()));
+        let scale = if peak > 0.0 { 1.0 / peak } else { 0.0 };
+        for value in &mut self.line[range] {
+            *value = (*value - mean) * scale;
+        }
+    }
+    pub fn release(&mut self, plan: &PluckPlan) {
+        if self.released.is_none() && self.loop_gain > 0.0 {
+            self.released = Some(plan.tail.max(1));
+            self.loop_gain = plan.released_gain(self.target_cents);
+        }
+    }
+    pub fn sample(&mut self, plan: &PluckPlan) -> f64 {
+        if !self.active() {
+            return 0.0;
+        }
+        if let Some(left) = &mut self.released {
+            *left -= 1;
+        }
+        if self.glide_at < plan.glide {
+            self.glide_at += 1;
+            let t = self.glide_at as f64 / plan.glide as f64;
+            self.cents = self.from_cents + (self.target_cents - self.from_cents) * t;
+            self.delay = plan.delay(self.cents);
+        }
+        let delay = self.delay;
+        let len = self.line.len();
+        let whole = delay.floor();
+        let d = delay - whole;
+        let whole = whole as usize;
+        let tap = |k: usize| self.line[(self.write + len - whole - k + 1) % len];
+        // Third-order Lagrange interpolation over delays whole-1 ..= whole+2.
+        let value = -d * (d - 1.0) * (d - 2.0) / 6.0 * tap(0)
+            + (d + 1.0) * (d - 1.0) * (d - 2.0) / 2.0 * tap(1)
+            - (d + 1.0) * d * (d - 2.0) / 2.0 * tap(2)
+            + (d + 1.0) * d * (d - 1.0) / 6.0 * tap(3);
+        let b = plan.b;
+        let filtered = b * value + (1.0 - 2.0 * b) * self.history[0] + b * self.history[1];
+        self.history = [value, self.history[0]];
+        self.line[self.write] = filtered * self.loop_gain;
+        self.write = (self.write + 1) % len;
+        if self.released == Some(0) {
+            self.loop_gain = 0.0;
+        }
+        value * self.amplitude
+    }
+}

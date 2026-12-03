@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A plucked-string voice (#134): `pluck=on` and the `pluck-*` keys, or
+  `Instrument::pluck` with `synth::Pluck`. A Karplus–Strong string with a seeded,
+  velocity-brightened burst, pick position, decay at a reference pitch with pitch
+  tracking, tone, release, pan, voices, and mono legato with in-tune glides. Pitch
+  is within 1 cent from E1 to C7; the delay lines are allocated when the synth is
+  prepared. `examples/guitar_study.rs` adds the engine voice to the listening
+  fixtures.
+
 ## 0.8.0 — 2026-12-02
 
 ### Added

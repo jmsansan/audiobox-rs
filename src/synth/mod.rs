@@ -75,6 +75,7 @@
 //! | `drum-mix` | Noise percentage, 0..=100; tone uses the complement | preset |
 //! | `drum-click` | Separate 3 ms noise transient level, 0..=100 percent | preset |
 //! | `drum-seed` | Fixed noise seed, 0..=4294967295 | `1` |
+//! | `pluck` | `on` selects a plucked string; see [Plucked strings](#plucked-strings) | none |
 //!
 //! Drums allow `volume`, `kit` and `drum-*` keys; melodic waveform, ADSR and modulation
 //! keys are rejected. Notes transpose pitched components relative to C4. Chiptune
@@ -256,6 +257,63 @@
 //! # Ok::<(), audiobox::Error>(())
 //! ```
 //!
+//! ## Plucked strings
+//!
+//! `pluck=on` selects a [`Pluck`]: a Karplus–Strong string instead of the waveform
+//! and ADSR, for guitar, plucked bass, harp or koto-like parts. A seeded noise burst,
+//! one period long, circulates in a delay line tuned to the note, through a
+//! linear-phase loop filter that damps the high partials faster than the
+//! fundamental. Only `volume` combines with it; other sources and melodic
+//! modulation keys are rejected.
+//!
+//! | Key | Value | Default |
+//! | --- | --- | --- |
+//! | `pluck-voices` | Voice slots, 1..=16, allocated like synthwave voices | `6` |
+//! | `pluck-decay` | Milliseconds for the fundamental to fall 60 dB while held, at A2 (110 Hz), 10..=60000 | `4000` |
+//! | `pluck-tracking` | Percent by which higher notes ring shorter: decay × (110 Hz / f)^(tracking/100), 0..=100 | `50` |
+//! | `pluck-tone` | How long the high partials ring, 0..=100; low is dull, nylon-like | `60` |
+//! | `pluck-brightness` | Brightness of the pluck at velocity 127, 0..=100; softer notes are darker | `70` |
+//! | `pluck-position` | Pick position, percent of the string from the bridge, 0..=50; 0 leaves the burst unshaped | `12` |
+//! | `pluck-release` | Milliseconds to fall 60 dB after note-off, 1..=10000 | `100` |
+//! | `pluck-pan` | -100..=100 percent | `0` |
+//! | `pluck-legato` | `on` continues the string on adjacent full-gate notes of the same instrument, without a new pluck; requires `pluck-voices=1` | `off` |
+//! | `pluck-glide` | Slide time between legato notes, 0..=60000 ms; requires `pluck-legato=on` | `0` |
+//! | `pluck-seed` | Excitation seed, 0..=4294967295; each note mixes in its index | `1` |
+//!
+//! - **Tuning.** The loop is one period long: the filter's fixed one-sample delay
+//!   plus a delay line read by third-order Lagrange interpolation. Measured pitch is
+//!   within 1 cent of the note from E1 to C7 at 48 kHz. Notes above a third of the
+//!   sample rate play at that third.
+//! - **Decay.** The loop gain makes the fundamental's 60 dB fall take the requested
+//!   time, compensating the filter's loss at that frequency, and never exceeds 1.
+//!   With a dull `pluck-tone` on high notes the filter alone can decay faster than
+//!   requested. After note-off the voice ends 1.5 release times later (−90 dB);
+//!   that is the instrument's tail.
+//! - **Velocity** sets both level and the burst's brightness. The pick position is
+//!   a comb around the burst's period that cancels the harmonics with a node there.
+//! - **Legato** with `pluck-glide` slides the delay length in cents, so a slide stays
+//!   in tune; without glide the pitch changes at once, like a hammer-on.
+//! - **Cost and memory.** Each voice owns a delay line one period of the lowest
+//!   plucked note on its channel, allocated when the synth is prepared; `fill` and
+//!   `reset` allocate nothing. A pluck writes one period into the line at the note's
+//!   start. In the guitar study's phrase the voice costs about 1% of one desktop core
+//!   at 48 kHz.
+//! - Velocity, controls ([`ControlParameter::Expression`] and
+//!   [`ControlParameter::Pan`]) and chords follow the synthwave rules. Inharmonic
+//!   stretch, body resonance and amplifier models are not part of this voice.
+//!
+//! ```
+//! use audiobox::synth::Score;
+//! let score = Score::parse("tempo 120
+//! instrument gtr pluck=on pluck-voices=3 pluck-decay=3000 pluck-brightness=80
+//! instrument slide pluck=on pluck-voices=1 pluck-legato=on pluck-glide=250
+//! channel chords=@gtr l2 o2 {e b >e} o2 {g >d g}
+//! channel lead=@slide r1 o3 l2 d e")?;
+//! let stereo = score.render_stereo(48_000)?;
+//! assert_eq!(stereo.channels(), 2);
+//! # Ok::<(), audiobox::Error>(())
+//! ```
+//!
 //! ## Commands
 //!
 //! Commands are written one after another; spaces between them are optional.
@@ -354,6 +412,8 @@ pub use fm::{
     write_dx7_voice,
 };
 mod parse;
+mod pluck;
+pub use pluck::Pluck;
 mod prepared;
 pub use prepared::{FrameNote, FrameScore, MAX_TEMPO_CHANGES, TempoChange, TempoMap};
 mod render;
