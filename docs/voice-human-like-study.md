@@ -87,6 +87,7 @@ dependency. Nothing is added to the crate without that decision.
 | 2026-10-29 | October prototype production, robot and five-character examples | approved ("Si, están bien", "Si, suenan muy bien", "Están bien") |
 | 2026-11-20 | 0.6.0 fixtures (render and planner v1) | the voices sound good, but with a "ts" or puffs of air |
 | 2026-11-27 | the fixtures above, render and planner v2, against v1 | approved ("Sí, ha mejorado bastante") |
+| 2026-12-03 | the palette as released | sufficient for now ("De momento me vale la paleta"); more voices later as games need them. The syllable-bank study is not started. |
 
 The October prototype was never merged and its code was lost, so 0.6 is a new
 implementation of the same specification; its approvals describe the direction, not
