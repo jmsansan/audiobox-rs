@@ -7,7 +7,8 @@
 //! A delay-time ramp moves the read head and intentionally changes pitch.
 //! Chorus, flanger and phaser share retained-phase [`ModulationRate`] automation.
 //! [`Bitcrusher`] deliberately quantizes and holds samples; [`Saturation`] applies
-//! a cubic soft curve. These colour effects do not oversample or suppress aliasing.
+//! a cubic soft curve. Neither suppresses aliasing by default; saturation can
+//! oversample 2x or 4x, with a fixed latency.
 //! Parameter smoothing does not remove their intentional waveform discontinuities.
 //!
 //! Named buses run in combined audio/sidechain dependency order, effects before the bus fader.
@@ -39,7 +40,9 @@ use crate::math::{cos_turns, db_to_gain, exp, log2, sin_turns};
 use crate::{Error, ErrorCode, FadeCurve, Result};
 
 mod colour;
-pub use colour::{Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, Saturation};
+pub use colour::{
+    Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
+};
 
 /// Maximum effects per bus, including the master.
 pub const MAX_EFFECTS: usize = 16;
@@ -280,6 +283,7 @@ impl Effect {
             Self::Saturation(d) => {
                 s.kind = 9;
                 s.values = d.values()?;
+                s.capacity = d.factor()? as f64;
             }
         }
         Ok(s)
@@ -418,7 +422,12 @@ impl Chain {
                             })
                             .collect(),
                     },
-                    _ => State::Colour(colour::Processor::new(s.kind, rate, ch)),
+                    _ => State::Colour(colour::Processor::new(
+                        s.kind,
+                        rate,
+                        ch,
+                        s.capacity as usize,
+                    )),
                 };
                 Node {
                     settings: s,
@@ -433,6 +442,7 @@ impl Chain {
         self.nodes.get(slot).is_some_and(|n| {
             n.settings.kind == settings.kind
                 && (settings.kind != 3 || settings.capacity <= n.settings.capacity)
+                && (settings.kind != 9 || settings.capacity == n.settings.capacity)
         })
     }
     fn update(&mut self, slot: usize, settings: Settings, clock: u64, len: u64, curve: FadeCurve) {
