@@ -283,6 +283,7 @@ fn saturation_curve_symmetry_and_third_harmonic_match_the_polynomial() {
         drive_db: 12.0,
         output_db: -6.0,
         mix: 0.6,
+        oversample: 1,
     };
     let out = process(
         vec![input.clone()],
@@ -312,6 +313,7 @@ fn saturation_curve_symmetry_and_third_harmonic_match_the_polynomial() {
             drive_db: 0.0,
             output_db: 0.0,
             mix: 1.0,
+            oversample: 1,
         }),
         RATE as usize,
         RATE,
@@ -386,11 +388,13 @@ fn parameter_ramps_preserve_state_and_do_not_add_abrupt_jumps() {
                 drive_db: 0.0,
                 output_db: 0.0,
                 mix: 1.0,
+                oversample: 1,
             }),
             Effect::Saturation(Saturation {
                 drive_db: 24.0,
                 output_db: -6.0,
                 mix: 1.0,
+                oversample: 1,
             }),
         ),
     ] {
@@ -640,6 +644,7 @@ fn a_whole_music_track_can_use_a_dedicated_effect_bus() {
             drive_db: 0.0,
             output_db: 0.0,
             mix: 1.0,
+            oversample: 1,
         })],
     )
     .unwrap();

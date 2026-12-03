@@ -1478,6 +1478,10 @@ fn main() -> audiobox::Result<()> {
 - **Saturation:** symmetric cubic soft clipping, `v - v³/3` within +/-1 and +/-2/3
   beyond it, with input drive, wet output gain and dry/wet mix. Its slope joins
   continuously at the boundaries. It adds colour without modelling physical tape.
+  `oversample: 2` or `4` runs the curve at that multiple of the rate between
+  linear-phase filters, which removes most aliasing on high notes for a fixed
+  latency of 40 frames (`Saturation::latency_frames`), dry path included. See
+  [the measurements](docs/saturation-oversampling.md).
 
 `ModulationRate` supports Hz (zero freezes the phase) or a cycle period in quarter-note
 beats with explicit BPM. Tempo changes use `set_effect`; speed and other parameters

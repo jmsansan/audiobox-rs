@@ -81,6 +81,10 @@ fn rendering_allocates_and_frees_nothing() {
                 Effect::Phaser(Phaser::default()),
                 Effect::Bitcrusher(Bitcrusher::default()),
                 Effect::Saturation(Saturation::default()),
+                Effect::Saturation(Saturation {
+                    oversample: 4,
+                    ..Saturation::default()
+                }),
             ],
         )
         .unwrap();

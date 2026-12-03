@@ -57,6 +57,7 @@ fn main() -> Result<()> {
                 drive_db: 18.0,
                 output_db: -6.0,
                 mix: 1.0,
+                oversample: 1,
             })),
         ),
     ];

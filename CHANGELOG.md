@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- `mixer::effects::Saturation` has a new public field, `oversample`; struct
+  literals need it, or `..Default::default()`.
+
 ### Added
+
+- Oversampled saturation (#71): `Saturation::oversample` takes 1 (default, the
+  previous output), 2 or 4. The curve then runs between linear-phase
+  windowed-sinc filters prepared with the chain, and the whole effect, dry path
+  included, is delayed by `SATURATION_OVERSAMPLE_LATENCY` (40 frames), reported by
+  `Saturation::latency_frames`. An update cannot change the factor. Alias power on
+  a hard-driven 11 kHz sine falls from −9 dB to −18 dB at 2x and −50 dB at 4x;
+  `docs/saturation-oversampling.md` records the method, costs and fixtures.
 
 - A plucked-string voice (#134): `pluck=on` and the `pluck-*` keys, or
   `Instrument::pluck` with `synth::Pluck`. A Karplus–Strong string with a seeded,

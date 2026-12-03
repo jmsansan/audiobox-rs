@@ -228,9 +228,17 @@ impl Bitcrusher {
     }
 }
 
-/// Symmetric cubic soft saturation, without oversampling. For driven input v,
-/// f(v)=v-v^3/3 when |v|<1, otherwise sign(v)*2/3. The slope joins continuously
-/// at +/-1. This is a colour effect, not a physical tape model; harmonics can alias.
+/// Symmetric cubic soft saturation. For driven input v, f(v)=v-v^3/3 when |v|<1,
+/// otherwise sign(v)*2/3. The slope joins continuously at +/-1. This is a colour
+/// effect, not a physical tape model.
+///
+/// With `oversample: 1` (the default) the curve runs at the bus rate, with no
+/// latency, and harmonics above Nyquist alias. `oversample: 2` or `4` runs it at that
+/// multiple of the rate between linear-phase windowed-sinc filters, which removes
+/// most aliasing (see `docs/saturation-oversampling.md` for the measurements). The
+/// filters delay the whole effect, dry path included, by
+/// [`SATURATION_OVERSAMPLE_LATENCY`] frames, reported by [`Saturation::latency_frames`].
+/// The factor is prepared with the chain: an update cannot change it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Saturation {
     /// Input drive, 0..=36 dB.
@@ -239,6 +247,8 @@ pub struct Saturation {
     pub output_db: f32,
     /// Linear dry/wet blend, 0..=1.
     pub mix: f32,
+    /// 1, 2 or 4. Fixed when the chain is installed.
+    pub oversample: u8,
 }
 impl Default for Saturation {
     fn default() -> Self {
@@ -246,14 +256,38 @@ impl Default for Saturation {
             drive_db: 6.0,
             output_db: 0.0,
             mix: 1.0,
+            oversample: 1,
         }
     }
 }
+
+/// Frames by which an oversampled [`Saturation`] delays its output, dry path
+/// included, at either factor: 40 frames, 0.83 ms at 48 kHz.
+pub const SATURATION_OVERSAMPLE_LATENCY: usize = 40;
+
 impl Saturation {
+    /// Frames this effect delays the bus: zero without oversampling, otherwise
+    /// [`SATURATION_OVERSAMPLE_LATENCY`].
+    pub fn latency_frames(&self) -> usize {
+        if self.oversample > 1 {
+            SATURATION_OVERSAMPLE_LATENCY
+        } else {
+            0
+        }
+    }
+    pub(super) fn factor(self) -> Result<usize> {
+        match self.oversample {
+            1 | 2 | 4 => Ok(self.oversample as usize),
+            _ => Err(crate::Error::invalid(
+                "Saturation oversampling must be 1, 2 or 4",
+            )),
+        }
+    }
     pub(super) fn values(self) -> Result<[f64; 6]> {
         within(self.drive_db as f64, 0.0, 36.0)?;
         within(self.output_db as f64, -24.0, 24.0)?;
         within(self.mix as f64, 0.0, 1.0)?;
+        self.factor()?;
         Ok([
             self.drive_db as f64,
             self.output_db as f64,
@@ -282,9 +316,10 @@ pub(super) enum Processor {
         phase: f64,
     },
     Saturation,
+    Oversampled(Box<Oversampler>),
 }
 impl Processor {
-    pub(super) fn new(kind: u8, rate: u32, channels: usize) -> Self {
+    pub(super) fn new(kind: u8, rate: u32, channels: usize, factor: usize) -> Self {
         match kind {
             5 | 6 => Self::ModDelay {
                 ring: vec![
@@ -305,6 +340,7 @@ impl Processor {
                 held: [0.0; 8],
                 phase: 1.0,
             },
+            _ if factor > 1 => Self::Oversampled(Box::new(Oversampler::new(factor, channels))),
             _ => Self::Saturation,
         }
     }
@@ -373,18 +409,132 @@ impl Processor {
                 let drive = db_to_gain(p[0]);
                 let gain = db_to_gain(p[1]);
                 for sample in &mut x[..channels] {
-                    let v = *sample * drive;
-                    let wet = if v.abs() >= 1.0 {
-                        v.signum() * (2.0 / 3.0)
-                    } else {
-                        v - v * v * v / 3.0
-                    } * gain;
+                    let wet = curve(*sample * drive) * gain;
                     *sample = *sample * (1.0 - p[2]) + wet * p[2];
                 }
             }
+            Self::Oversampled(o) => o.process(x, p, channels),
         }
     }
 }
+fn curve(v: f64) -> f64 {
+    if v.abs() >= 1.0 {
+        v.signum() * (2.0 / 3.0)
+    } else {
+        v - v * v * v / 3.0
+    }
+}
+
+/// Saturation at 2 or 4 times the rate. Both filters are the same linear-phase
+/// low-pass, `factor * LATENCY + 1` taps cut at the bus Nyquist with a
+/// Blackman–Harris window, so the round trip delays by exactly `LATENCY` frames.
+/// The dry path is delayed to match.
+pub(super) struct Oversampler {
+    factor: usize,
+    /// The low-pass, symmetric, `factor * LATENCY + 1` taps.
+    taps: Vec<f64>,
+    /// Its polyphase branches, `LATENCY + 1` taps each, oldest input first.
+    branches: Vec<f64>,
+    /// Per channel, each ring stored twice in a row so that every filter window is
+    /// one contiguous slice: recent input frames, the oversampled curve output, and
+    /// the dry path.
+    input: Vec<f64>,
+    high: Vec<f64>,
+    dry: Vec<f64>,
+    /// Ring positions: input and dry advance one per frame, high `factor` per frame.
+    at: usize,
+    high_at: usize,
+}
+impl Oversampler {
+    const LATENCY: usize = SATURATION_OVERSAMPLE_LATENCY;
+    const FRAMES: usize = Self::LATENCY + 1;
+    fn new(factor: usize, channels: usize) -> Self {
+        let n = factor * Self::LATENCY + 1;
+        let middle = (n - 1) as f64 / 2.0;
+        let cutoff = 0.5 / factor as f64;
+        let mut taps: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = i as f64 - middle;
+                let x = 2.0 * cutoff * t;
+                // sin(pi x) / (pi x), with sin(pi x) as half a turn of x.
+                let sinc = if t == 0.0 {
+                    1.0
+                } else {
+                    sin_turns(x / 2.0) / (std::f64::consts::PI * x)
+                };
+                let w = i as f64 / (n - 1) as f64;
+                let window = 0.35875 - 0.48829 * cos_turns(w) + 0.14128 * cos_turns(2.0 * w)
+                    - 0.01168 * cos_turns(3.0 * w);
+                sinc * window
+            })
+            .collect();
+        let sum: f64 = taps.iter().sum();
+        for tap in &mut taps {
+            *tap /= sum;
+        }
+        // Branch j holds taps j, j + factor, ...; zero-stuffed interpolation needs only
+        // these, and the factor restores the level the stuffed zeros would lose.
+        let mut branches = vec![0.0; factor * Self::FRAMES];
+        for j in 0..factor {
+            for i in 0..Self::FRAMES {
+                let k = Self::LATENCY - i;
+                if let Some(tap) = taps.get(j + k * factor) {
+                    branches[j * Self::FRAMES + i] = tap * factor as f64;
+                }
+            }
+        }
+        Self {
+            factor,
+            taps,
+            branches,
+            input: vec![0.0; channels * 2 * Self::FRAMES],
+            high: vec![0.0; channels * 2 * (n + factor)],
+            dry: vec![0.0; channels * 2 * Self::FRAMES],
+            at: 0,
+            high_at: 0,
+        }
+    }
+    fn process(&mut self, x: &mut [f64; 8], p: [f64; 6], channels: usize) {
+        let drive = db_to_gain(p[0]);
+        let gain = db_to_gain(p[1]);
+        let l = self.factor;
+        let n = self.taps.len();
+        let f = Self::FRAMES;
+        let r = n + l;
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        for (c, sample) in x.iter_mut().enumerate().take(channels) {
+            let input = &mut self.input[c * 2 * f..(c + 1) * 2 * f];
+            input[self.at] = *sample;
+            input[self.at + f] = *sample;
+            // The last FRAMES inputs, oldest first, end at the second copy.
+            let window = &input[self.at + 1..self.at + f + 1];
+            let high = &mut self.high[c * 2 * r..(c + 1) * 2 * r];
+            for j in 0..l {
+                let u = dot(&self.branches[j * f..(j + 1) * f], window);
+                let v = finite(curve(u * drive) * gain);
+                let at = (self.high_at + j) % r;
+                high[at] = v;
+                high[at + r] = v;
+            }
+            // Decimation keeps the high-rate sample aligned with this frame's first
+            // branch, so the two filters delay by whole frames. The taps are
+            // symmetric, so their order does not matter.
+            let wet = dot(
+                &self.taps,
+                &high[self.high_at + r + 1 - n..self.high_at + r + 1],
+            );
+            let dry = &mut self.dry[c * 2 * f..(c + 1) * 2 * f];
+            dry[self.at] = *sample;
+            dry[self.at + f] = *sample;
+            // The oldest of FRAMES entries is LATENCY frames old.
+            let delayed = dry[self.at + 1];
+            *sample = delayed * (1.0 - p[2]) + wet * p[2];
+        }
+        self.at = (self.at + 1) % f;
+        self.high_at = (self.high_at + l) % r;
+    }
+}
+
 fn read(ring: &[f64], at: usize, delay: f64, channel: usize, channels: usize) -> f64 {
     let frames = ring.len() / channels;
     let mut pos = at as f64 - delay;
