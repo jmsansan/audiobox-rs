@@ -37,7 +37,7 @@ harmonic, relative to the total.
 | 7,001 Hz | −14.0 dB | −27.5 dB | −49.7 dB |
 | 11,003 Hz | −8.9 dB | −18.3 dB | −50.2 dB |
 
-At 2× the harmonics between 1× and 1.5× the bus rate still fold into the band, so
+At 2× the harmonics between 1.5× and 2.5× the bus rate still fold into the band, so
 the gain is modest for bright, hard-driven high notes; 4× removes most of it. Gentle
 drive produces fewer high harmonics and benefits more from 2×. The result is not
 alias-free: harmonics beyond the oversampled Nyquist still fold, attenuated by the
@@ -46,7 +46,8 @@ passes some folding near the top of the band.
 
 **Transfer.** Small signals follow the curve within 2·10⁻⁴ after the latency; the
 filters ring slightly before it at an abrupt onset (below 10⁻³ for a 200 Hz sine).
-Extreme input stays finite and below 1.5 in magnitude at any drive, and output is
+Extreme input stays finite; fully wet at `output_db: 0` it stays below 1.5 in
+magnitude at any drive (output gain and the dry path scale that), and output is
 silent again within 82 frames after the input ends.
 
 ## Cost
@@ -68,7 +69,8 @@ So 4× adds about 1% of a core per channel at 48 kHz.
 
 The example writes `sweep-{1,2,4}x.wav` (100 Hz to 12 kHz over 6 s) and
 `guitar-{1,2,4}x.wav` (the plucked-string phrase of the guitar study) at 48 kHz to
-`target/saturation-oversampling`. On the 1× sweep the folded tones fall while the
+`target/saturation-oversampling`, each rendered through the delayed end and the
+filters' tail (the 2× and 4× files start 40 frames later than the 1× ones). On the 1× sweep the folded tones fall while the
 sweep rises; at 4× they are gone.
 
 ## Owner listening record

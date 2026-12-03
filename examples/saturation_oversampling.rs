@@ -4,7 +4,7 @@
 //! writes to `target/saturation-oversampling` (or OUT_DIR): a rising sine sweep and
 //! a plucked-guitar phrase, each through the cubic saturation at 18 dB of drive with
 //! oversampling 1, 2 and 4, and `report.csv` with the cost of each factor.
-use audiobox::mixer::effects::{Effect, Saturation};
+use audiobox::mixer::effects::{Effect, SATURATION_OVERSAMPLE_LATENCY, Saturation};
 use audiobox::mixer::{BusId, Mixer, MixerConfig, Play};
 use audiobox::synth::Score;
 use audiobox::{Audio, AudioFormat, Result, encode};
@@ -33,13 +33,14 @@ fn saturate(input: &Audio, oversample: u8) -> Result<(Audio, f64)> {
         })],
     )?;
     handle.play(input.clone(), &Play::default())?;
-    let frames = input.frames();
+    // Render through the delayed end and the filters' tail.
+    let frames = input.frames() + 2 * SATURATION_OVERSAMPLE_LATENCY + 2;
     let mut out = vec![0.0f32; frames * channels];
     let start = Instant::now();
     for block in out.chunks_mut(512 * channels) {
         mixer.render(block);
     }
-    let cost = start.elapsed().as_secs_f64() / (frames as f64 / rate as f64);
+    let cost = start.elapsed().as_secs_f64() / (input.frames() as f64 / rate as f64);
     let data = (0..channels)
         .map(|c| out.iter().skip(c).step_by(channels).copied().collect())
         .collect();

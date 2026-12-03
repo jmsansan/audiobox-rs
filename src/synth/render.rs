@@ -611,6 +611,7 @@ impl Track {
                 voice.level = 0.0;
                 voice.fming = false;
                 voice.plucking = false;
+                voice.pluck.clear();
             }
             let voices = &mut self.poly[..limit];
             let slot = voices.iter().position(|v| !v.active()).unwrap_or_else(|| {

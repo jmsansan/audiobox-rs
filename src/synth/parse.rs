@@ -403,6 +403,7 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     let mut chip_wave_key = None;
     let mut pluck: Option<super::Pluck> = None;
     let mut pluck_options = Vec::new();
+    let mut non_pluck_key = None;
     loop {
         let (pos, word) = cursor.word();
         if word.is_empty() {
@@ -431,6 +432,9 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
         };
         if !matches!(key, "volume" | "drum" | "kit") && !key.starts_with("drum-") {
             melodic_key = Some(pos);
+        }
+        if key != "volume" && key != "pluck" && !key.starts_with("pluck-") {
+            non_pluck_key.get_or_insert(pos);
         }
         if matches!(key, "wave" | "duty" | "duty-step" | "noise") {
             chip_wave_key = Some(pos);
@@ -574,6 +578,10 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     }
     match pluck.as_mut() {
         Some(settings) => {
+            // Explicit keys are refused even at their default values.
+            if let Some(pos) = non_pluck_key {
+                return Err(pos.invalid("Plucked strings take only volume and pluck-* keys"));
+            }
             for (key, value, pos) in pluck_options {
                 let number = |range: std::ops::RangeInclusive<i64>, what: &str| -> Parsed<i64> {
                     match value.trim().parse::<i64>() {
