@@ -21,9 +21,15 @@ Instead of the cookbook's direct-form biquad, each band runs one
 topology-preserving state-variable section (Andrew Simper's form) and mixes its
 input, band and low outputs. The transfer function is the same, but the structure
 keeps integrator states rather than past outputs, so frequency, `q` and gain can
-move every sample without the instability or bursts of a direct-form biquad whose
-coefficients change. The bilinear prewarp and the dB-to-amplitude conversion use
-constant-coefficient series local to the filters, accurate to 1e-13 and 1e-14,
+move every sample and the filter stays stable. When `q` falls (or, for a bell, the
+gain falls, which also raises its damping), the energy a high `q` stored at
+resonance would leave through the larger damping as a burst, a hundred times the input for a fast
+ramp from 18 to 0.1 on a +24 dB bell. Each such step therefore scales the band
+integrator (and for a bell the low one too, which resonates with it) by the ratio
+of the old damping to the new, shedding that energy; a rising `q` needs nothing.
+A shelf's low integrator carries its plateau and is left alone.
+
+The bilinear prewarp and the dB-to-amplitude conversion use constant-coefficient series local to the filters, accurate to 1e-13 and 1e-14,
 which keeps per-sample ramps cheap and every result deterministic.
 
 Ranges: frequency 10 Hz to 0.45 × the mixer rate, `q` 0.1 to 18, gain -24 to
@@ -52,10 +58,18 @@ endpoints. A band at 0 dB passes its input unchanged, bit for bit.
   shape, at 100 Hz, 1 kHz, 2.5 kHz and 6 kHz with `q` from 0.3 to 18 and gains from
   -24 to +24 dB, from two octaves below to two above: within 0.05 dB;
 - bell centres at their gain within 0.02 dB for `q` 0.5, 2 and 10; shelves at half
-  their gain at the corner within 0.02 dB, at their full gain two octaves beyond
-  within 0.1 dB and at 0 dB on the other side within 0.05 dB;
-- static bands against `Audio::filter` with the same settings on noise, at 44.1 and
-  48 kHz: every sample within 1e-5;
+  their gain at the corner within 0.02 dB, at their full gain within 0.1 dB well
+  into the plateau (30 Hz for a 500 Hz low shelf, 20 kHz for a 4 kHz high shelf)
+  and at 0 dB on the other side within 0.05 dB (10 kHz and 100 Hz);
+- static bands against `Audio::filter` on noise at 44.1 and 48 kHz, at 250 Hz
+  (`q` 0.7071, +6 dB), 3 kHz (`q` 5, -15 dB) and 12 kHz (`q` 0.4, +18 dB): every
+  sample within 1e-5. The two are different computations of the same response, so
+  extreme settings differ more: the review measured about 4.5e-5 on a 0.1 sine
+  through a +24 dB bell at `q` 18 and 10 Hz at 192 kHz;
+- a sustained tone through every shape at ±24 dB while `q` ramps from 18 to 0.1
+  or back over 100 frames, with the tone at, near, and far from the band: never
+  above 1.6 times the larger of the two settings' own outputs (the worst measured
+  is 1.5);
 - fast (100-frame) and slow (3000-frame) ramps of frequency, `q` and gain between
   their bounds on two bands, with every fade curve, at 44.1 and 96 kHz: finite,
   below the input peak times both bands' largest gains (twice, for overshoot), and

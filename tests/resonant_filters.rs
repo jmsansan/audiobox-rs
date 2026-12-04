@@ -352,3 +352,94 @@ fn validation_and_structural_updates() {
             .any(|e| matches!(e, MixerEvent::EffectsRejected(..)))
     );
 }
+
+/// Review regression: a fast `q` ramp on a band-pass with a sustained tone at its
+/// centre keeps the output near unity gain.
+#[test]
+fn fast_q_ramps_on_a_band_pass_do_not_burst() {
+    let rate = 48_000;
+    for slope in SLOPES {
+        for (from, to) in [(20.0f32, 0.5f32), (0.5, 20.0)] {
+            let frames = rate as usize * 2;
+            let (mut m, mut h) = mixer(rate, 1);
+            h.set_effects(
+                BusId::MASTER,
+                &[filter(ResonantMode::BandPass, slope, 1000.0, from)],
+            )
+            .unwrap();
+            play(&mut h, sine(1000.0, rate, frames));
+            h.at(rate as u64)
+                .set_effect(
+                    BusId::MASTER,
+                    0,
+                    filter(ResonantMode::BandPass, slope, 1000.0, to),
+                    Fade {
+                        seconds: 100.0 / rate as f64,
+                        curve: FadeCurve::Linear,
+                    },
+                )
+                .unwrap();
+            let mut out = vec![0.0f32; frames];
+            m.render(&mut out);
+            let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            assert!(peak < 0.5 * 1.25, "{slope:?} q {from}->{to}: peak {peak}");
+        }
+    }
+}
+
+/// Review regression: the advertised top cutoff, as the `f32` it rounds to, is
+/// accepted at install and as a ramp target, even where it rounds up.
+#[test]
+fn the_rounded_top_cutoff_is_accepted() {
+    let rate = 48_002;
+    let top = (rate as f64 * 0.45) as f32;
+    assert!(top as f64 > rate as f64 * 0.45);
+    let (mut m, mut h) = mixer(rate, 1);
+    h.set_effects(
+        BusId::MASTER,
+        &[
+            filter(ResonantMode::LowPass, FilterSlope::Db24, top, 1.0),
+            Effect::Eq(EqBand {
+                frequency_hz: top,
+                ..EqBand::default()
+            }),
+            Effect::LowPass { cutoff_hz: top },
+        ],
+    )
+    .unwrap();
+    for (slot, effect) in [
+        filter(ResonantMode::LowPass, FilterSlope::Db24, 100.0, 1.0),
+        Effect::Eq(EqBand {
+            frequency_hz: 100.0,
+            ..EqBand::default()
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.set_effect(BusId::MASTER, slot, effect, Fade::NONE)
+            .unwrap();
+    }
+    for (slot, effect) in [
+        filter(ResonantMode::LowPass, FilterSlope::Db24, top, 1.0),
+        Effect::Eq(EqBand {
+            frequency_hz: top,
+            ..EqBand::default()
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.at(100)
+            .set_effect(BusId::MASTER, slot, effect, Fade::linear(0.001))
+            .unwrap();
+    }
+    play(&mut h, sine(1000.0, rate, 4800));
+    let mut out = vec![0.0f32; 4800];
+    m.render(&mut out);
+    assert!(out.iter().all(|v| v.is_finite()));
+    assert!(
+        !std::iter::from_fn(|| h.poll_event())
+            .any(|e| matches!(e, MixerEvent::EffectsRejected(..)))
+    );
+}

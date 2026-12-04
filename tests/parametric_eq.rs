@@ -311,7 +311,7 @@ fn deterministic_fixture() {
         }
     }
     assert_eq!(
-        hash, 0x9330_363a_c2f9_6e99,
+        hash, 0x6876_8b79_1d2e_b01d,
         "update the fixture hash: {hash:#x}"
     );
 }
@@ -357,4 +357,74 @@ fn validation_and_structural_updates() {
         !std::iter::from_fn(|| h.poll_event())
             .any(|e| matches!(e, MixerEvent::EffectsRejected(..)))
     );
+}
+
+/// Review regression: a fast `q` ramp on a sustained tone must not release the band
+/// state a high `q` built up through the larger mix of a low `q`.
+#[test]
+fn fast_q_ramps_on_a_sustained_tone_do_not_burst() {
+    let rate = 48_000;
+    for (hz, f0) in [
+        (10.0f64, 10.0f32),
+        (1000.0, 1000.0),
+        (1000.0, 980.0),
+        (10.0, 1000.0),
+        (1000.0, 10.0),
+        (60.0, 120.0),
+    ] {
+        for (shape, gain) in [
+            (EqShape::Peaking, 24.0f32),
+            (EqShape::Peaking, -24.0),
+            (EqShape::LowShelf, 24.0),
+            (EqShape::LowShelf, -24.0),
+            (EqShape::HighShelf, 24.0),
+            (EqShape::HighShelf, -24.0),
+        ] {
+            for (from, to) in [(18.0f32, 0.1f32), (0.1, 18.0)] {
+                let frames = rate as usize * 2;
+                let data: Vec<f32> = (0..frames)
+                    .map(|i| (0.1 * (TAU * hz * i as f64 / rate as f64).sin()) as f32)
+                    .collect();
+                let (mut m, mut h) = mixer(rate, 1);
+                h.set_effects(BusId::MASTER, &[band(shape, f0, from, gain)])
+                    .unwrap();
+                h.play(
+                    Audio::new(vec![data.clone()], rate).unwrap(),
+                    &Play::default(),
+                )
+                .unwrap();
+                // The same render with either endpoint and no ramp: their onsets
+                // ring as a high `q` does, which a ramp may excite too.
+                let fixed = render(&[band(shape, f0, from, gain)], &data, rate);
+                let target = render(&[band(shape, f0, to, gain)], &data, rate);
+                h.at(rate as u64)
+                    .set_effect(
+                        BusId::MASTER,
+                        0,
+                        band(shape, f0, to, gain),
+                        Fade {
+                            seconds: 100.0 / rate as f64,
+                            curve: FadeCurve::Linear,
+                        },
+                    )
+                    .unwrap();
+                let mut out = vec![0.0f32; frames];
+                m.render(&mut out);
+                let after = rate as usize;
+                let peak_of =
+                    |v: &[f32]| v[after..].iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64;
+                let peak = peak_of(&out);
+                // From the ramp on: never above the unramped output, the new
+                // settings' own onset, its steady level or the input, by more than 1.6 times
+                // (the worst case measured is 1.5; the review measured about 150 before rescaling).
+                let steady = designed_gain(shape, f0 as f64, to as f64, gain as f64, hz, rate);
+                let onset = target.iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64;
+                let bound = peak_of(&fixed).max(onset).max(0.1 * steady).max(0.1) * 1.6;
+                assert!(
+                    peak < bound,
+                    "{shape:?} {hz} Hz, band {f0} Hz {gain} dB, q {from}->{to}: peak {peak}, bound {bound}"
+                );
+            }
+        }
+    }
 }

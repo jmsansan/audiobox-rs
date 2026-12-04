@@ -59,7 +59,7 @@ impl Default for ResonantFilter {
 }
 
 const BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;
-// Butterworth fourth order: section Qs 1/(2 cos(3π/8)) and 1/(2 cos(π/8)).
+// Butterworth fourth order: section Qs 1/(2 cos(π/8)) and 1/(2 cos(3π/8)).
 const FIRST_SECTION_Q: f64 = 0.541_196_100_146_197;
 const SECOND_SECTION_SCALE: f64 = 1.306_562_964_876_376_7 / std::f64::consts::FRAC_1_SQRT_2;
 const MIN_Q: f64 = 0.5;
@@ -77,7 +77,11 @@ impl ResonantFilter {
         (mode * 2 + usize::from(self.slope == FilterSlope::Db24)) as f64
     }
     pub(super) fn values(self, rate: u32) -> Result<[f64; 6]> {
-        within(self.cutoff_hz as f64, MIN_CUTOFF, rate as f64 * 0.45)?;
+        within(
+            self.cutoff_hz as f64,
+            MIN_CUTOFF,
+            super::top_frequency(rate),
+        )?;
         within(self.q as f64, MIN_Q, MAX_Q)?;
         Ok([self.cutoff_hz as f64, self.q as f64, 0.0, 0.0, 0.0, 0.0])
     }
@@ -152,6 +156,7 @@ impl Resonant {
             self.cutoff = cutoff;
             self.q = q;
             let g = prewarp(cutoff / self.rate);
+            let old = self.sections;
             self.sections = if self.stages == 1 || self.mode == 2 {
                 [Section::new(g, q); 2]
             } else {
@@ -160,6 +165,11 @@ impl Resonant {
                     Section::new(g, q * SECOND_SECTION_SCALE),
                 ]
             };
+            if self.mode == 2 {
+                for (s, (old, new)) in old.iter().zip(&self.sections).enumerate() {
+                    rescale(&mut self.state, |state| &mut state[s], old.k, new.k, 2);
+                }
+            }
         }
         for (c, v) in x.iter_mut().enumerate().take(channels) {
             for (section, state) in self.sections[..self.stages].iter().zip(&mut self.state[c]) {
@@ -229,7 +239,11 @@ impl EqBand {
         }
     }
     pub(super) fn values(self, rate: u32) -> Result<[f64; 6]> {
-        within(self.frequency_hz as f64, MIN_CUTOFF, rate as f64 * 0.45)?;
+        within(
+            self.frequency_hz as f64,
+            MIN_CUTOFF,
+            super::top_frequency(rate),
+        )?;
         within(self.q as f64, EQ_MIN_Q, EQ_MAX_Q)?;
         within(self.gain_db as f64, -EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB)?;
         Ok([
@@ -277,6 +291,7 @@ impl Equalizer {
             // Amplitude at the half-gain point, as in the cookbook.
             let a = half_db_gain(gain_db);
             let k = 1.0 / q;
+            let old = self.section.k;
             (self.section, self.mix) = match self.shape {
                 0 => (Section::new(g, q * a), [1.0, (a * a - 1.0) / (q * a), 0.0]),
                 1 => (
@@ -289,11 +304,48 @@ impl Equalizer {
                     (section, [a * a, k * a * (1.0 - a), 1.0 - a * a])
                 }
             };
+            // A bell's output reads only the band, so both integrators, which grow
+            // together with `q` at resonance, are rescaled; a shelf's low output
+            // carries its plateau, so only its band integrator is.
+            let integrators = if self.shape == 0 { 2 } else { 1 };
+            rescale(
+                &mut self.state,
+                |state| state,
+                old,
+                self.section.k,
+                integrators,
+            );
         }
         let [m0, m1, m2] = self.mix;
         for (v, state) in x.iter_mut().zip(&mut self.state).take(channels) {
             let (v1, v2) = self.section.taps(state, *v);
             *v = m0 * *v + m1 * v1 + m2 * v2;
+        }
+    }
+}
+
+/// Sheds a section's stored resonance when its damping `k` grows (its `q` falls),
+/// by scaling the first `integrators` (band, then low) by `old / new`: at
+/// resonance both grow in proportion to `q`. Without it, the energy a high `q`
+/// builds up would reach the output through the larger `k` of a lower `q`: a fast
+/// ramp of `q` from 18 to 0.1 on a +24 dB bell at its own frequency would burst
+/// to about 150 times its input. A falling `k` needs nothing, since the new,
+/// lighter damping lets the state grow at the filter's own pace; scaling up there
+/// would amplify the low integrator's plateau instead. A section that has not run
+/// (`old` zero) is left alone.
+fn rescale<T>(
+    states: &mut [T; 8],
+    mut section: impl FnMut(&mut T) -> &mut [f64; 2],
+    old: f64,
+    new: f64,
+    integrators: usize,
+) {
+    if old > 0.0 && old < new {
+        let r = old / new;
+        for state in states.iter_mut() {
+            for v in &mut section(state)[..integrators] {
+                *v *= r;
+            }
         }
     }
 }

@@ -8,7 +8,8 @@
   LowShelf, HighShelf}`, one band per chain slot. The audio-EQ-cookbook responses
   of `Audio::filter`, run by a state-variable section whose frequency (10 Hz to
   0.45 × the rate), `q` (0.1–18) and gain (±24 dB) follow the slot's per-sample
-  ramps. Static bands match offline filtering within 1e-5; 0 dB is transparent.
+  ramps; a falling `q` sheds its stored resonance instead of bursting. Static bands
+  match offline filtering within 1e-5 at the tested settings; 0 dB is transparent.
   The shape is fixed at installation. `docs/parametric-eq.md` records the design,
   tolerances, per-band cost and the listening fixtures.
 

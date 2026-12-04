@@ -112,7 +112,7 @@ fn rendering_allocates_and_frees_nothing() {
         .at(10_001)
         .set_effect(
             music,
-            11,
+            10,
             Effect::Resonant(ResonantFilter {
                 cutoff_hz: 12_000.0,
                 q: 0.5,
@@ -125,7 +125,7 @@ fn rendering_allocates_and_frees_nothing() {
         .at(10_001)
         .set_effect(
             music,
-            12,
+            11,
             Effect::Eq(EqBand {
                 frequency_hz: 150.0,
                 q: 4.0,
@@ -387,6 +387,13 @@ fn rendering_allocates_and_frees_nothing() {
     assert_eq!(FREES.load(Ordering::SeqCst), 0, "rendering freed memory");
     // Finished voices came back to the handle, which frees them here.
     let events: Vec<_> = std::iter::from_fn(|| handle.poll_event()).collect();
+    // Every scheduled slot update applied, so its ramp ran while counting.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, MixerEvent::EffectsRejected(..))),
+        "{events:?}"
+    );
     assert!(
         events.iter().any(|e| matches!(e, MixerEvent::Stolen(_))),
         "{events:?}"

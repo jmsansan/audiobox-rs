@@ -210,7 +210,7 @@ impl Effect {
         };
         match self {
             Self::LowPass { cutoff_hz } | Self::HighPass { cutoff_hz } => {
-                within(cutoff_hz as f64, 1.0, rate as f64 * 0.45)?;
+                within(cutoff_hz as f64, 1.0, top_frequency(rate))?;
                 s.kind = u8::from(matches!(self, Self::HighPass { .. }));
                 s.values[0] = cutoff_hz as f64;
             }
@@ -306,6 +306,13 @@ impl Effect {
         }
         Ok(s)
     }
+}
+/// The highest frequency a filter accepts, 0.45 × the rate, widened to the `f32`
+/// that rounds from it so that value itself validates; processing clamps to the
+/// exact bound.
+pub(super) fn top_frequency(rate: u32) -> f64 {
+    let top = rate as f64 * 0.45;
+    top.max(top as f32 as f64)
 }
 fn within(value: f64, lo: f64, hi: f64) -> Result<()> {
     if !(lo..=hi).contains(&value) {

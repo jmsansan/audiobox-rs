@@ -45,6 +45,12 @@ a nonlinear fade curve can cross a bound between valid endpoints.
 - Cutoff and `q` follow `MixerHandle::set_effect` ramps like every other effect
   parameter. Coefficients are recomputed on each sample where either changes
   (a tangent and a few multiplications); a static filter computes them once.
+- When a band-pass's `q` falls, both integrators of each section are scaled by
+  the ratio of the old damping to the new, which sheds the energy a high `q` stored
+  at resonance instead of releasing it as a burst through the larger damping. A
+  sustained tone at the centre stays within 1.25 times its level while `q` ramps
+  from 20 to 0.5 or back over 100 frames. Low- and high-pass outputs do not read
+  the damped band, so their states are kept as they are.
 - Mode and slope are structural: they are prepared with the chain. A `set_effect`
   that changes either is refused with `MixerEvent::EffectsRejected`, and the slot
   keeps its settings.
