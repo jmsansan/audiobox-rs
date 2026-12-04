@@ -93,6 +93,10 @@ fn rendering_allocates_and_frees_nothing() {
                     gain_db: 6.0,
                     ..EqBand::default()
                 }),
+                Effect::Gate(Gate {
+                    sidechain: Some(effects),
+                    ..Gate::default()
+                }),
             ],
         )
         .unwrap();
@@ -131,6 +135,19 @@ fn rendering_allocates_and_frees_nothing() {
                 q: 4.0,
                 gain_db: -18.0,
                 ..EqBand::default()
+            }),
+            Fade::linear(0.05),
+        )
+        .unwrap();
+    handle
+        .at(10_001)
+        .set_effect(
+            music,
+            12,
+            Effect::Gate(Gate {
+                threshold_db: -20.0,
+                sidechain: Some(effects),
+                ..Gate::default()
             }),
             Fade::linear(0.05),
         )

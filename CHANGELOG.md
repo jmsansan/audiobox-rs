@@ -4,6 +4,15 @@
 
 ### Added
 
+- Bus gate and expander (#123): `Effect::Gate(Gate)`, keyed from its own input or
+  another named bus like the compressor. A peak detector that rises at once and
+  falls in 10 ms opens the gate above `threshold_db`, keeps it open down to
+  `hysteresis_db` below, holds for `hold_ms`, then closes into a downward expander
+  (`ratio` 1–100, floor `range_db`) with exponential attack and release. Every
+  setting ramps; a key bus with `output: None` keys without being heard.
+  `docs/gate.md` records the design, measurements, cost and the listening fixtures
+  (gated-reverb snare, hi-hat-keyed pad).
+
 - Parametric bus EQ (#70): `Effect::Eq(EqBand)` with `EqShape::{Peaking,
   LowShelf, HighShelf}`, one band per chain slot. The audio-EQ-cookbook responses
   of `Audio::filter`, run by a state-variable section whose frequency (10 Hz to
