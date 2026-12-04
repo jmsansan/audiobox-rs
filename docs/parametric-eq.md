@@ -15,25 +15,40 @@ The responses are the audio-EQ-cookbook (Robert Bristow-Johnson) ones that
   its bandwidth, and boosts and cuts of the same size and `q` mirror each other;
 - a shelf has `gain_db` beyond `frequency_hz` (below it for a low shelf, above for a
   high shelf), half of it in dB at `frequency_hz`, and 0 dB on the other side; `q`
-  sets the steepness of the transition, 0.7071 being the steepest without overshoot.
+  sets the steepness of the transition, 0.7071 being the steepest without overshoot
+  and 1 the highest accepted.
 
 Instead of the cookbook's direct-form biquad, each band runs one
 topology-preserving state-variable section (Andrew Simper's form) and mixes its
 input, band and low outputs. The transfer function is the same, but the structure
 keeps integrator states rather than past outputs, so frequency, `q` and gain can
-move every sample and the filter stays stable. When `q` falls (or, for a bell, the
-gain falls, which also raises its damping), the energy a high `q` stored at
-resonance would leave through the larger damping as a burst, a hundred times the input for a fast
-ramp from 18 to 0.1 on a +24 dB bell. Each such step therefore scales the band
-integrator (and for a bell the low one too, which resonates with it) by the ratio
-of the old damping to the new, shedding that energy; a rising `q` needs nothing.
-A shelf's low integrator carries its plateau and is left alone.
+move every sample and the filter stays stable. Two rules keep those moves from
+bursting:
 
-The bilinear prewarp and the dB-to-amplitude conversion use constant-coefficient series local to the filters, accurate to 1e-13 and 1e-14,
-which keeps per-sample ramps cheap and every result deterministic.
+- Whenever the coefficients change, the integrator states are rebuilt from the
+  integrators' last outputs, so those outputs carry on where they were. Kept as
+  they are, the trapezoidal states also hold `g` times each integrator's input,
+  several times the signal near Nyquist, and a jump from a high to a low
+  frequency would release it.
+- When the damping grows (`q` falls, or a bell's gain falls), the energy a high
+  `q` stored at resonance would leave through the larger damping as a burst, about
+  150 times the input for a fast ramp from 18 to 0.1 on a +24 dB bell. The band
+  output (and for a bell the low one too, which resonates with it) is scaled by
+  the ratio of the old damping to the new, shedding that energy; a falling damping
+  needs nothing. A shelf's low output carries its plateau and is left alone.
 
-Ranges: frequency 10 Hz to 0.45 × the mixer rate, `q` 0.1 to 18, gain -24 to
-+24 dB. Validation refuses values outside them; during a ramp the evaluated values
+A shelf's poles move with its gain, to the frequency divided (low shelf) or
+multiplied (high shelf) by the square root of the half-gain amplitude, so a gain
+ramp sweeps a resonance past what it has stored. That is why a shelf's `q` stops
+at 1: at 2 such a ramp already reaches 1.9 times the band's largest gain. A bell's
+poles stay where they are.
+
+The bilinear prewarp and the dB-to-amplitude conversion use constant-coefficient
+series local to the filters, accurate to 1e-13 and 1e-14, which keeps per-sample
+ramps cheap and every result deterministic.
+
+Ranges: frequency 10 Hz to 0.45 × the mixer rate, `q` 0.1 to 18 for a bell and
+0.1 to 1 for a shelf, gain -24 to +24 dB. Validation refuses values outside them; during a ramp the evaluated values
 are clamped to them, since a nonlinear fade curve can cross a bound between valid
 endpoints. A band at 0 dB passes its input unchanged, bit for bit.
 
@@ -66,10 +81,13 @@ endpoints. A band at 0 dB passes its input unchanged, bit for bit.
   sample within 1e-5. The two are different computations of the same response, so
   extreme settings differ more: the review measured about 4.5e-5 on a 0.1 sine
   through a +24 dB bell at `q` 18 and 10 Hz at 192 kHz;
-- a sustained tone through every shape at ±24 dB while `q` ramps from 18 to 0.1
-  or back over 100 frames, with the tone at, near, and far from the band: never
-  above 1.6 times the larger of the two settings' own outputs (the worst measured
-  is 1.5);
+- a settled tone through gain, `q` and combined frequency ramps and jumps, among
+  them the review's scenarios: the output never exceeds 1.3 times the larger of the
+  steady gain along the parameter path and the band's largest gain, or 1.9 times
+  for an instant jump. `ramp_grid_report` (ignored by default) runs 1,700 such
+  cases, every shape with tones from 9.5 Hz to 21 kHz and ramps of 0, 100 and
+  2400 frames; the worst are 1.28 and, for a jump of a high shelf from 21 kHz at
+  -24 dB to 10 Hz at +24 dB, 1.81;
 - fast (100-frame) and slow (3000-frame) ramps of frequency, `q` and gain between
   their bounds on two bands, with every fade curve, at 44.1 and 96 kHz: finite,
   below the input peak times both bands' largest gains (twice, for overshoot), and
@@ -84,9 +102,10 @@ allocation.
 
 `examples/parametric_eq.rs` measures a stereo render at 48 kHz (one playing voice
 and 0, 1, 4, 8 or 16 bands) and writes `report.csv`. On the development machine
-each band costs about 0.2% of a core when static and about 0.6% while it ramps,
-where the coefficients are recomputed each sample; 16 bands ramping together cost
-about 10%. Ramps are short in practice, so the static figure is the usual one.
+each band costs about 0.2% of a core when static and about 0.75% while it ramps,
+where the coefficients are recomputed and the states rebuilt each sample; 16 bands
+ramping together cost
+about 12%. Ramps are short in practice, so the static figure is the usual one.
 
 ## Listening fixtures
 

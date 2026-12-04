@@ -503,7 +503,9 @@ impl Node {
                     coefficient,
                 } => {
                     if *cutoff != p[0] {
-                        let turns = p[0] / (2.0 * rate as f64);
+                        // Validation accepts the f32 above 0.45 × the rate; clamp to it.
+                        let hz = p[0].clamp(1.0, rate as f64 * 0.45);
+                        let turns = hz / (2.0 * rate as f64);
                         let g = sin_turns(turns) / cos_turns(turns);
                         *coefficient = g / (1.0 + g);
                         *cutoff = p[0];

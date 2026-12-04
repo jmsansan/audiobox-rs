@@ -105,6 +105,10 @@ fn db(g: f64) -> f64 {
     20.0 * g.log10()
 }
 const SHAPES: [EqShape; 3] = [EqShape::Peaking, EqShape::LowShelf, EqShape::HighShelf];
+/// The largest `q` a shape accepts.
+fn top_q(shape: EqShape) -> f64 {
+    if shape == EqShape::Peaking { 18.0 } else { 1.0 }
+}
 
 #[test]
 fn responses_match_the_cookbook_across_rates() {
@@ -116,6 +120,7 @@ fn responses_match_the_cookbook_across_rates() {
                 (6000.0, 0.3, 24.0),
                 (2500.0, 18.0, -24.0),
             ] {
+                let q = q.min(top_q(shape));
                 for ratio in [0.25, 0.7, 1.0, 1.4, 4.0] {
                     let hz = f0 * ratio;
                     if hz >= rate as f64 * 0.45 {
@@ -174,7 +179,7 @@ fn centre_gains_and_shelf_plateaus() {
     // 0 dB passes the signal unchanged.
     let data = noise(4800, 7);
     for shape in SHAPES {
-        assert_eq!(render(&[band(shape, 1000.0, 2.0, 0.0)], &data, rate), data);
+        assert_eq!(render(&[band(shape, 1000.0, 1.0, 0.0)], &data, rate), data);
     }
 }
 
@@ -193,6 +198,7 @@ fn static_bands_agree_with_offline_filtering() {
                 (3000.0, 5.0, -15.0),
                 (12_000.0, 0.4, 18.0),
             ] {
+                let q = q.min(top_q(shape));
                 let offline = audio
                     .filter(FilterOptions {
                         kind,
@@ -226,7 +232,7 @@ fn ramp_render(rate: u32, chunk: usize, frames: usize, shape: EqShape) -> Vec<f3
     h.set_effects(
         BusId::MASTER,
         &[
-            band(shape, 10.0, 18.0, 24.0),
+            band(shape, 10.0, top_q(shape) as f32, 24.0),
             band(EqShape::Peaking, 3000.0, 0.1, -24.0),
         ],
     )
@@ -245,7 +251,7 @@ fn ramp_render(rate: u32, chunk: usize, frames: usize, shape: EqShape) -> Vec<f3
         let (hz, q, gain) = if top {
             (rate as f32 * 0.449, 0.1, -24.0)
         } else {
-            (10.0, 18.0, 24.0)
+            (10.0, top_q(shape) as f32, 24.0)
         };
         let curve = [
             FadeCurve::Linear,
@@ -311,7 +317,7 @@ fn deterministic_fixture() {
         }
     }
     assert_eq!(
-        hash, 0x6876_8b79_1d2e_b01d,
+        hash, 0xd88b_c6b8_60da_57a9,
         "update the fixture hash: {hash:#x}"
     );
 }
@@ -325,6 +331,8 @@ fn validation_and_structural_updates() {
         band(EqShape::Peaking, 1000.0, 0.09, 0.0),
         band(EqShape::Peaking, 1000.0, 18.5, 0.0),
         band(EqShape::Peaking, 1000.0, 1.0, 24.5),
+        band(EqShape::LowShelf, 1000.0, 1.01, 0.0),
+        band(EqShape::HighShelf, 1000.0, 1.01, 0.0),
         band(EqShape::Peaking, 1000.0, 1.0, f32::NAN),
     ] {
         let err = h.set_effects(BusId::MASTER, &[bad]).unwrap_err();
@@ -359,72 +367,245 @@ fn validation_and_structural_updates() {
     );
 }
 
-/// Review regression: a fast `q` ramp on a sustained tone must not release the band
-/// state a high `q` built up through the larger mix of a low `q`.
+/// Review regressions: ramps and jumps on a settled tone stay near the larger of
+/// the steady gain along the parameter path and the band's largest gain. The
+/// cases are the worst of `ramp_grid_report` and the review's scenarios.
 #[test]
-fn fast_q_ramps_on_a_sustained_tone_do_not_burst() {
+fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
+    let cases = [
+        // Gain only, a bell at q 18 and a shelf at q 1, at the tone.
+        Case {
+            shape: EqShape::Peaking,
+            from: (10.0, 18.0, 0.0),
+            to: (10.0, 18.0, 24.0),
+            tone: 10.0,
+            ramp: 100,
+        },
+        Case {
+            shape: EqShape::Peaking,
+            from: (1000.0, 18.0, 24.0),
+            to: (1000.0, 18.0, -24.0),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            shape: EqShape::LowShelf,
+            from: (10.0, 1.0, 0.0),
+            to: (10.0, 1.0, 24.0),
+            tone: 10.0,
+            ramp: 100,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (120.0, 1.0, -24.0),
+            to: (120.0, 1.0, 24.0),
+            tone: 60.0,
+            ramp: 0,
+        },
+        // q only.
+        Case {
+            shape: EqShape::Peaking,
+            from: (10.0, 18.0, 24.0),
+            to: (10.0, 0.1, 24.0),
+            tone: 10.0,
+            ramp: 100,
+        },
+        Case {
+            shape: EqShape::Peaking,
+            from: (1000.0, 0.1, -24.0),
+            to: (1000.0, 18.0, -24.0),
+            tone: 10.0,
+            ramp: 100,
+        },
+        // Combined sweeps.
+        Case {
+            shape: EqShape::Peaking,
+            from: (10.0, 18.0, 24.0),
+            to: (1000.0, 0.1, 24.0),
+            tone: 9.5,
+            ramp: 100,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (1000.0, 0.1, 24.0),
+            to: (10.0, 1.0, 24.0),
+            tone: 1000.0,
+            ramp: 100,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (21_000.0, 1.0, -24.0),
+            to: (10.0, 0.1, 24.0),
+            tone: 1000.0,
+            ramp: 2400,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (21_000.0, 1.0, -24.0),
+            to: (10.0, 0.1, 24.0),
+            tone: 15_000.0,
+            ramp: 0,
+        },
+        Case {
+            shape: EqShape::Peaking,
+            from: (21_000.0, 18.0, 24.0),
+            to: (10.0, 0.1, -24.0),
+            tone: 21_000.0,
+            ramp: 0,
+        },
+    ];
+    for case in &cases {
+        let (peak, bound) = ramp_ratio(case, 48_000);
+        // Ramps of 100 frames or more stay within 1.3 times the bound (1.28 at
+        // worst in the grid); an instant jump within 1.9 (1.81).
+        let allowance = if case.ramp == 0 { 1.9 } else { 1.3 };
+        assert!(
+            peak <= allowance * bound,
+            "{:?} {:?}->{:?} tone {} ramp {}: peak {peak}, bound {bound}",
+            case.shape,
+            case.from,
+            case.to,
+            case.tone,
+            case.ramp
+        );
+    }
+}
+
+struct Case {
+    shape: EqShape,
+    from: (f32, f32, f32),
+    to: (f32, f32, f32),
+    tone: f64,
+    ramp: u64,
+}
+/// Peak output from the ramp on, over the input amplitude, against the largest
+/// designed steady gain along the (linear) parameter path.
+fn ramp_ratio(case: &Case, rate: u32) -> (f64, f64) {
+    let settle = rate as usize * 6;
+    let frames = settle + rate as usize;
+    let data: Vec<f32> = (0..frames)
+        .map(|i| (0.1 * (TAU * case.tone * i as f64 / rate as f64).sin()) as f32)
+        .collect();
+    let (f0, q0, g0) = case.from;
+    let (f1, q1, g1) = case.to;
+    let (mut m, mut h) = mixer(rate, 1);
+    h.set_effects(BusId::MASTER, &[band(case.shape, f0, q0, g0)])
+        .unwrap();
+    h.play(Audio::new(vec![data], rate).unwrap(), &Play::default())
+        .unwrap();
+    h.at(settle as u64)
+        .set_effect(
+            BusId::MASTER,
+            0,
+            band(case.shape, f1, q1, g1),
+            Fade {
+                seconds: case.ramp as f64 / rate as f64,
+                curve: FadeCurve::Linear,
+            },
+        )
+        .unwrap();
+    let mut out = vec![0.0f32; frames];
+    m.render(&mut out);
+    let peak = out[settle..].iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64 / 0.1;
+    let steady = (0..=200)
+        .map(|i| {
+            let t = i as f64 / 200.0;
+            let lerp = |a: f32, b: f32| a as f64 + (b as f64 - a as f64) * t;
+            designed_gain(
+                case.shape,
+                lerp(f0, f1),
+                lerp(q0, q1),
+                lerp(g0, g1),
+                case.tone,
+                rate,
+            )
+        })
+        .fold(1.0f64, f64::max);
+    let plateau = 10f64.powf(g0.max(g1).max(0.0) as f64 / 20.0);
+    (peak, steady.max(plateau))
+}
+
+#[test]
+#[ignore]
+fn ramp_grid_report() {
     let rate = 48_000;
-    for (hz, f0) in [
-        (10.0f64, 10.0f32),
-        (1000.0, 1000.0),
-        (1000.0, 980.0),
-        (10.0, 1000.0),
-        (1000.0, 10.0),
-        (60.0, 120.0),
-    ] {
-        for (shape, gain) in [
-            (EqShape::Peaking, 24.0f32),
-            (EqShape::Peaking, -24.0),
-            (EqShape::LowShelf, 24.0),
-            (EqShape::LowShelf, -24.0),
-            (EqShape::HighShelf, 24.0),
-            (EqShape::HighShelf, -24.0),
+    let mut cases = vec![];
+    for shape in SHAPES {
+        for (tone, f) in [
+            (10.0, 10.0f32),
+            (1000.0, 1000.0),
+            (1000.0, 980.0),
+            (10.0, 1000.0),
+            (1000.0, 10.0),
+            (60.0, 120.0),
+            (9.5, 10.0),
+            (21_000.0, 21_000.0),
+            (15_000.0, 15_000.0),
         ] {
-            for (from, to) in [(18.0f32, 0.1f32), (0.1, 18.0)] {
-                let frames = rate as usize * 2;
-                let data: Vec<f32> = (0..frames)
-                    .map(|i| (0.1 * (TAU * hz * i as f64 / rate as f64).sin()) as f32)
-                    .collect();
-                let (mut m, mut h) = mixer(rate, 1);
-                h.set_effects(BusId::MASTER, &[band(shape, f0, from, gain)])
-                    .unwrap();
-                h.play(
-                    Audio::new(vec![data.clone()], rate).unwrap(),
-                    &Play::default(),
-                )
-                .unwrap();
-                // The same render with either endpoint and no ramp: their onsets
-                // ring as a high `q` does, which a ramp may excite too.
-                let fixed = render(&[band(shape, f0, from, gain)], &data, rate);
-                let target = render(&[band(shape, f0, to, gain)], &data, rate);
-                h.at(rate as u64)
-                    .set_effect(
-                        BusId::MASTER,
-                        0,
-                        band(shape, f0, to, gain),
-                        Fade {
-                            seconds: 100.0 / rate as f64,
-                            curve: FadeCurve::Linear,
-                        },
-                    )
-                    .unwrap();
-                let mut out = vec![0.0f32; frames];
-                m.render(&mut out);
-                let after = rate as usize;
-                let peak_of =
-                    |v: &[f32]| v[after..].iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64;
-                let peak = peak_of(&out);
-                // From the ramp on: never above the unramped output, the new
-                // settings' own onset, its steady level or the input, by more than 1.6 times
-                // (the worst case measured is 1.5; the review measured about 150 before rescaling).
-                let steady = designed_gain(shape, f0 as f64, to as f64, gain as f64, hz, rate);
-                let onset = target.iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64;
-                let bound = peak_of(&fixed).max(onset).max(0.1 * steady).max(0.1) * 1.6;
-                assert!(
-                    peak < bound,
-                    "{shape:?} {hz} Hz, band {f0} Hz {gain} dB, q {from}->{to}: peak {peak}, bound {bound}"
-                );
+            for ramp in [0u64, 100, 2400] {
+                let top = if shape == EqShape::Peaking {
+                    18.0f32
+                } else {
+                    1.0
+                };
+                for (q0, q1) in [(top, 0.1f32), (0.1, top), (top, top)] {
+                    for (g0, g1) in [
+                        (24.0f32, 24.0f32),
+                        (-24.0, -24.0),
+                        (0.0, 24.0),
+                        (24.0, 0.0),
+                        (0.0, -24.0),
+                        (-24.0, 24.0),
+                    ] {
+                        cases.push(Case {
+                            shape,
+                            from: (f, q0, g0),
+                            to: (f, q1, g1),
+                            tone,
+                            ramp,
+                        });
+                    }
+                }
+                // Combined sweeps.
+                cases.push(Case {
+                    shape,
+                    from: (10.0, top, 24.0),
+                    to: (1000.0, 0.1, 24.0),
+                    tone,
+                    ramp,
+                });
+                cases.push(Case {
+                    shape,
+                    from: (1000.0, 0.1, 24.0),
+                    to: (10.0, top, 24.0),
+                    tone,
+                    ramp,
+                });
+                cases.push(Case {
+                    shape,
+                    from: (21_000.0, top, -24.0),
+                    to: (10.0, 0.1, 24.0),
+                    tone,
+                    ramp,
+                });
             }
         }
+    }
+    let mut worst: Vec<(f64, String)> = cases
+        .iter()
+        .map(|c| {
+            let (peak, steady) = ramp_ratio(c, rate);
+            (
+                peak / steady,
+                format!(
+                    "{:?} {:?}->{:?} tone {} ramp {}: peak {peak:.2} steady {steady:.2}",
+                    c.shape, c.from, c.to, c.tone, c.ramp
+                ),
+            )
+        })
+        .collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (r, s) in worst.iter().take(15) {
+        eprintln!("RATIO {r:.3} {s}");
     }
 }

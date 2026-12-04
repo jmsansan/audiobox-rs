@@ -45,12 +45,24 @@ a nonlinear fade curve can cross a bound between valid endpoints.
 - Cutoff and `q` follow `MixerHandle::set_effect` ramps like every other effect
   parameter. Coefficients are recomputed on each sample where either changes
   (a tangent and a few multiplications); a static filter computes them once.
-- When a band-pass's `q` falls, both integrators of each section are scaled by
-  the ratio of the old damping to the new, which sheds the energy a high `q` stored
-  at resonance instead of releasing it as a burst through the larger damping. A
-  sustained tone at the centre stays within 1.25 times its level while `q` ramps
-  from 20 to 0.5 or back over 100 frames. Low- and high-pass outputs do not read
-  the damped band, so their states are kept as they are.
+- Whenever the coefficients change, the integrator states are rebuilt from the
+  integrators' last outputs, so those outputs carry on where they were. Kept as
+  they are, the trapezoidal states also hold `g` times each integrator's input,
+  several times the signal near Nyquist, which a jump from a high cutoff to a low
+  one would release.
+- The band-pass is normalized at its input: each section filters `k·x` and outputs
+  its band, the same response as `k` times the band of `x`, but with states near
+  the input's size at any `q`. A change of `q` therefore neither releases stored
+  resonance nor drops the level while a narrower band builds up.
+- The high-pass reads `k·v1`. When its damping grows (`q` falls), the band is
+  scaled by the ratio of the old damping to the new, so the resonance a high `q`
+  stored is not released through the larger `k`; a falling damping needs nothing.
+- A settled tone through cutoff, `q` and combined ramps and jumps, every mode and
+  slope, with tones from 10 Hz to 21.6 kHz and ramps of 0, 100 and 2400 frames,
+  never exceeds 1.17 times the largest steady gain along the parameter path
+  (`ramp_grid_report`, ignored by default); `tests/resonant_filters.rs` keeps the
+  worst cases and the review's scenarios at a bound of 1.35, and checks that a
+  band-pass keeps at least 90% of its level when its `q` changes.
 - Mode and slope are structural: they are prepared with the chain. A `set_effect`
   that changes either is refused with `MixerEvent::EffectsRejected`, and the slot
   keeps its settings.
@@ -85,8 +97,8 @@ rendering without allocation.
 
 `examples/resonant_filters.rs` measures a whole stereo render at 48 kHz (one
 playing voice plus the filter) in `report.csv`. On the development machine a
-render costs about 0.3% of a core with a static filter and about 0.6% while the
-cutoff sweeps, where coefficients are recomputed each sample. Both slopes cost
+render costs about 0.3% of a core with a static filter and about 0.9% while the
+cutoff sweeps, where coefficients are recomputed and states rebuilt each sample. Both slopes cost
 about the same; the second section is a few multiplications.
 
 ## Listening fixtures

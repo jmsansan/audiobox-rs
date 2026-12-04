@@ -297,7 +297,7 @@ fn deterministic_fixture() {
         }
     }
     assert_eq!(
-        hash, 0x24bf_ecc1_7b58_ddc1,
+        hash, 0x8149_cb64_2bf8_0ff5,
         "update the fixture hash: {hash:#x}"
     );
 }
@@ -353,37 +353,297 @@ fn validation_and_structural_updates() {
     );
 }
 
-/// Review regression: a fast `q` ramp on a band-pass with a sustained tone at its
-/// centre keeps the output near unity gain.
+/// Review regressions: ramps and jumps on a settled tone stay near the largest
+/// steady gain along the parameter path, and a band-pass whose `q` changes at its
+/// centre keeps its level. The cases are the worst of `ramp_grid_report` and the
+/// review's scenarios.
 #[test]
-fn fast_q_ramps_on_a_band_pass_do_not_burst() {
+fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
+    use FilterSlope::{Db12, Db24};
+    use ResonantMode::{BandPass, HighPass, LowPass};
+    let cases = [
+        Case {
+            mode: BandPass,
+            slope: Db24,
+            from: (21_600.0, 20.0),
+            to: (10.0, 0.5),
+            tone: 21_600.0,
+            ramp: 100,
+        },
+        Case {
+            mode: BandPass,
+            slope: Db24,
+            from: (10.0, 0.5),
+            to: (10.0, 20.0),
+            tone: 10.0,
+            ramp: 100,
+        },
+        Case {
+            mode: BandPass,
+            slope: Db24,
+            from: (1000.0, 20.0),
+            to: (1000.0, 0.5),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            mode: BandPass,
+            slope: Db12,
+            from: (1000.0, 0.5),
+            to: (1000.0, 20.0),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (10.0, 20.0),
+            to: (10.0, 0.5),
+            tone: 10.0,
+            ramp: 100,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db12,
+            from: (980.0, 20.0),
+            to: (980.0, 0.5),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (1000.0, 0.5),
+            to: (10.0, 20.0),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (1000.0, 0.5),
+            to: (10.0, 20.0),
+            tone: 1000.0,
+            ramp: 100,
+        },
+        Case {
+            mode: LowPass,
+            slope: Db24,
+            from: (980.0, 0.5),
+            to: (980.0, 20.0),
+            tone: 1000.0,
+            ramp: 100,
+        },
+    ];
+    for case in &cases {
+        let (peak, steady, dip, end) = ramp_measure(case, 48_000);
+        let label = format!(
+            "{:?} {:?} {:?}->{:?} tone {} ramp {}",
+            case.mode, case.slope, case.from, case.to, case.tone, case.ramp
+        );
+        assert!(
+            peak <= 1.35 * steady.max(1.0),
+            "{label}: peak {peak}, steady {steady}"
+        );
+        if case.mode == BandPass && case.from.0 == case.to.0 {
+            assert!(dip >= 0.9 * end, "{label}: dip {dip}, end {end}");
+        }
+    }
+}
+
+/// Review regression: each channel keeps its own state through a ramp.
+#[test]
+fn channels_ramp_independently() {
     let rate = 48_000;
-    for slope in SLOPES {
-        for (from, to) in [(20.0f32, 0.5f32), (0.5, 20.0)] {
-            let frames = rate as usize * 2;
-            let (mut m, mut h) = mixer(rate, 1);
-            h.set_effects(
+    let frames = 24_000;
+    let render = |left: &[f32], right: &[f32]| {
+        let (mut m, mut h) = mixer(rate, 2);
+        h.set_effects(
+            BusId::MASTER,
+            &[filter(
+                ResonantMode::BandPass,
+                FilterSlope::Db24,
+                300.0,
+                20.0,
+            )],
+        )
+        .unwrap();
+        let audio = Audio::new(vec![left.to_vec(), right.to_vec()], rate).unwrap();
+        h.play(audio, &Play::default()).unwrap();
+        h.at(12_000)
+            .set_effect(
                 BusId::MASTER,
-                &[filter(ResonantMode::BandPass, slope, 1000.0, from)],
+                0,
+                filter(ResonantMode::BandPass, FilterSlope::Db24, 3000.0, 0.5),
+                Fade::linear(0.002),
             )
             .unwrap();
-            play(&mut h, sine(1000.0, rate, frames));
-            h.at(rate as u64)
-                .set_effect(
-                    BusId::MASTER,
-                    0,
-                    filter(ResonantMode::BandPass, slope, 1000.0, to),
-                    Fade {
-                        seconds: 100.0 / rate as f64,
-                        curve: FadeCurve::Linear,
-                    },
-                )
-                .unwrap();
-            let mut out = vec![0.0f32; frames];
-            m.render(&mut out);
-            let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            assert!(peak < 0.5 * 1.25, "{slope:?} q {from}->{to}: peak {peak}");
+        let mut out = vec![0.0f32; frames * 2];
+        m.render(&mut out);
+        assert!(
+            !std::iter::from_fn(|| h.poll_event())
+                .any(|e| matches!(e, MixerEvent::EffectsRejected(..)))
+        );
+        out
+    };
+    let low = sine(300.0, rate, frames);
+    let high = sine(3000.0, rate, frames);
+    let silent = vec![0.0f32; frames];
+    let both = render(&low, &high);
+    let left = render(&low, &silent);
+    let right = render(&silent, &high);
+    for n in 0..frames {
+        assert_eq!(both[2 * n], left[2 * n], "left {n}");
+        assert_eq!(both[2 * n + 1], right[2 * n + 1], "right {n}");
+    }
+}
+
+struct Case {
+    mode: ResonantMode,
+    slope: FilterSlope,
+    from: (f32, f32),
+    to: (f32, f32),
+    tone: f64,
+    ramp: u64,
+}
+/// From the ramp on: the peak output and the smallest per-cycle peak after the
+/// ramp, over the input amplitude, with the largest and the final designed steady
+/// gains along the (linear) parameter path.
+fn ramp_measure(case: &Case, rate: u32) -> (f64, f64, f64, f64) {
+    let settle = rate as usize * 4;
+    let frames = settle + rate as usize;
+    let data = sine(case.tone, rate, frames);
+    let (f0, q0) = case.from;
+    let (f1, q1) = case.to;
+    let (mut m, mut h) = mixer(rate, 1);
+    h.set_effects(BusId::MASTER, &[filter(case.mode, case.slope, f0, q0)])
+        .unwrap();
+    play(&mut h, data);
+    h.at(settle as u64)
+        .set_effect(
+            BusId::MASTER,
+            0,
+            filter(case.mode, case.slope, f1, q1),
+            Fade {
+                seconds: case.ramp as f64 / rate as f64,
+                curve: FadeCurve::Linear,
+            },
+        )
+        .unwrap();
+    let mut out = vec![0.0f32; frames];
+    m.render(&mut out);
+    let peak = out[settle..].iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64 / 0.5;
+    let period = (rate as f64 / case.tone).ceil() as usize + 1;
+    let after = settle + case.ramp as usize;
+    let dip = out[after..]
+        .chunks(period)
+        .filter(|c| c.len() == period)
+        .map(|c| c.iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64 / 0.5)
+        .fold(f64::MAX, f64::min);
+    let gain = |t: f64| {
+        let lerp = |a: f32, b: f32| a as f64 + (b as f64 - a as f64) * t;
+        designed_gain(
+            case.mode,
+            case.slope,
+            lerp(f0, f1),
+            lerp(q0, q1),
+            case.tone,
+            rate,
+        )
+    };
+    let steady = (0..=200)
+        .map(|i| gain(i as f64 / 200.0))
+        .fold(0.0, f64::max);
+    (peak, steady, dip, gain(1.0))
+}
+
+#[test]
+#[ignore]
+fn ramp_grid_report() {
+    let rate = 48_000;
+    let mut cases = vec![];
+    for mode in [
+        ResonantMode::BandPass,
+        ResonantMode::HighPass,
+        ResonantMode::LowPass,
+    ] {
+        for slope in SLOPES {
+            for (tone, f) in [
+                (10.0, 10.0f32),
+                (1000.0, 1000.0),
+                (1000.0, 980.0),
+                (10.0, 1000.0),
+                (1000.0, 10.0),
+                (21_000.0, 21_000.0),
+                (21_600.0, 21_600.0),
+                (15_000.0, 15_000.0),
+            ] {
+                for ramp in [0u64, 100, 2400] {
+                    for (q0, q1) in [(20.0f32, 0.5f32), (0.5, 20.0)] {
+                        cases.push(Case {
+                            mode,
+                            slope,
+                            from: (f, q0),
+                            to: (f, q1),
+                            tone,
+                            ramp,
+                        });
+                    }
+                    cases.push(Case {
+                        mode,
+                        slope,
+                        from: (21_600.0, 20.0),
+                        to: (10.0, 0.5),
+                        tone,
+                        ramp,
+                    });
+                    cases.push(Case {
+                        mode,
+                        slope,
+                        from: (10.0, 20.0),
+                        to: (1000.0, 0.5),
+                        tone,
+                        ramp,
+                    });
+                    cases.push(Case {
+                        mode,
+                        slope,
+                        from: (1000.0, 0.5),
+                        to: (10.0, 20.0),
+                        tone,
+                        ramp,
+                    });
+                }
+            }
         }
+    }
+    let mut rows: Vec<(f64, f64, String)> = cases
+        .iter()
+        .map(|c| {
+            let (peak, steady, dip, end) = ramp_measure(c, rate);
+            (
+                peak / steady.max(1.0),
+                dip / end,
+                format!("{:?} {:?} {:?}->{:?} tone {} ramp {}: peak {peak:.2} steady {steady:.2} dip {dip:.3} end {end:.3}", c.mode, c.slope, c.from, c.to, c.tone, c.ramp),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (r, _, s) in rows.iter().take(8) {
+        eprintln!("PEAK {r:.3} {s}");
+    }
+    rows.retain(|r| {
+        let s = &r.2;
+        let (a, b) = (s.find('(').unwrap(), s.rfind('(').unwrap());
+        s[a..a + 6] == s[b..b + 6] && !s.ends_with("end 0.000")
+    });
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for (_, d, s) in rows
+        .iter()
+        .filter(|r| r.1.is_finite() && r.2.starts_with("BandPass"))
+        .take(6)
+    {
+        eprintln!("DIP {d:.3} {s}");
     }
 }
 
@@ -442,4 +702,14 @@ fn the_rounded_top_cutoff_is_accepted() {
         !std::iter::from_fn(|| h.poll_event())
             .any(|e| matches!(e, MixerEvent::EffectsRejected(..)))
     );
+    // The first-order low-pass at the rounded top passes 1 kHz as at the exact
+    // top (about -0.0006 dB), so the tone keeps its level.
+    let (mut m, mut h) = mixer(rate, 1);
+    h.set_effects(BusId::MASTER, &[Effect::LowPass { cutoff_hz: top }])
+        .unwrap();
+    play(&mut h, sine(1000.0, rate, 9600));
+    let mut out = vec![0.0f32; 9600];
+    m.render(&mut out);
+    let peak = out[4800..].iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    assert!((peak - 0.5).abs() < 1e-3, "peak {peak}");
 }
