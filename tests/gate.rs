@@ -494,7 +494,7 @@ fn gate_model(level: f64, frames: u64, lanes: &dyn Fn(u64) -> [f64; 7]) -> Vec<f
                 hold_ms,
                 release,
             ] = lanes(n);
-            detector = level.max(detector * fall);
+            detector = level.max(detector * fall).max(1e-10);
             let close = 10f64.powf((threshold - hysteresis) / 20.0);
             if detector > 10f64.powf(threshold / 20.0) {
                 open = true;
@@ -544,12 +544,12 @@ fn every_control_ramps_sample_by_sample() {
     };
     let first = at(0.0, 0.0, -80.0, 100.0, 1.0, 0.0, 1.0);
     let second = at(-12.0, 6.0, -80.0, 100.0, 20.0, 0.0, 1.0);
-    let third = at(0.0, 0.0, -40.0, 4.0, 20.0, 50.0, 100.0);
+    let third = at(0.0, 0.0, -12.0, 4.0, 20.0, 10.0, 3.0);
     h.set_effects(BusId::MASTER, &[Effect::Gate(first)])
         .unwrap();
-    for (frame, gate, curve) in [
-        (1000, second, FadeCurve::Linear),
-        (6000, third, FadeCurve::Exponential),
+    for (frame, gate, curve, frames) in [
+        (1000, second, FadeCurve::Linear, 2000.0),
+        (6000, third, FadeCurve::Exponential, 4000.0),
     ] {
         h.at(frame)
             .set_effect(
@@ -557,7 +557,7 @@ fn every_control_ramps_sample_by_sample() {
                 0,
                 Effect::Gate(gate),
                 Fade {
-                    seconds: 2000.0 / RATE as f64,
+                    seconds: frames / RATE as f64,
                     curve,
                 },
             )
@@ -579,33 +579,52 @@ fn every_control_ramps_sample_by_sample() {
         .map(|v| v as f64)
     };
     let (a, b, c) = (values(first), values(second), values(third));
-    let want = gate_model(0.5, frames, &|n| {
-        std::array::from_fn(|i| {
-            let (from, curve, start) = if n < 6000 {
-                (a[i], FadeCurve::Linear, 1000)
-            } else {
-                (b[i], FadeCurve::Exponential, 6000)
-            };
-            let to = if n < 6000 { b[i] } else { c[i] };
-            Lane {
-                from,
-                to,
-                start,
-                len: 2000,
-                curve,
-            }
-            .at(n)
+    // `jump`: that control moves straight to each endpoint instead of fading.
+    let model = |jump: Option<usize>| {
+        gate_model(0.5, frames, &|n| {
+            std::array::from_fn(|i| {
+                let (from, curve, start) = if n < 6000 {
+                    (a[i], FadeCurve::Linear, 1000)
+                } else {
+                    (b[i], FadeCurve::Exponential, 6000)
+                };
+                let to = if n < 6000 { b[i] } else { c[i] };
+                Lane {
+                    from,
+                    to,
+                    start,
+                    len: match (jump == Some(i), n < 6000) {
+                        (true, _) => 0,
+                        (false, true) => 2000,
+                        (false, false) => 4000,
+                    },
+                    curve,
+                }
+                .at(n)
+            })
         })
-    });
+    };
+    let want = model(None);
     for (n, (&got, &want)) in out.iter().zip(&want).enumerate() {
         assert!(
             (got as f64 - want).abs() < 1e-6,
             "frame {n}: {got} vs {want}"
         );
     }
+    // Each control's fade shapes the output: jumping it to its endpoints instead
+    // changes the result by far more than the 1e-6 agreement above.
+    for i in 0..7 {
+        let jumped = model(Some(i));
+        let differs = jumped
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(differs > 1e-3, "control {i}: largest difference {differs}");
+    }
     // The path opened, held, released and settled on the gentler expander.
-    // Settled on a ratio-4 expander 6 dB under the closing level: 0.5 · 0.5³.
-    assert!(out[5000] > 0.48 && (out[39_999] - 0.0625).abs() < 2e-3);
+    // Settled on the -12 dB range, above the ratio-4 curve (0.5³).
+    assert!(out[5000] > 0.48 && (out[39_999] as f64 - 0.5 * 10f64.powf(-0.6)).abs() < 1e-4);
 }
 
 /// Review regression: an equal-power ramp of the threshold to its bound, then a
@@ -650,11 +669,11 @@ fn threshold_ramps_follow_equal_power_and_retargets() {
 }
 
 /// Review regressions: a key bus with no output and no sends opens the gate
-/// without being heard, and once the key falls silent a ratio near 1 still reaches
-/// the floor instead of stalling on a subnormal detector.
+/// without being heard, and once the key falls silent the expander settles on its
+/// curve's gain for the detector's -200 dBFS floor, without a jump.
 #[test]
-fn a_silent_key_with_no_output_reaches_the_floor() {
-    let render = |gated: bool| {
+fn a_silent_key_with_no_output_settles_on_the_expander_curve() {
+    let render = |ratio: Option<f32>| {
         let (mut m, mut h) = Mixer::new(MixerConfig {
             sample_rate: RATE,
             channels: 1,
@@ -670,14 +689,14 @@ fn a_silent_key_with_no_output_reaches_the_floor() {
             ..BusRouting::new(key)
         }])
         .unwrap();
-        if gated {
+        if let Some(ratio) = ratio {
             h.set_effects(
                 pad,
                 &[Effect::Gate(Gate {
                     threshold_db: -20.0,
                     hysteresis_db: 0.0,
                     range_db: -80.0,
-                    ratio: 1.001,
+                    ratio,
                     attack_ms: 0.0,
                     hold_ms: 0.0,
                     release_ms: 0.0,
@@ -692,11 +711,28 @@ fn a_silent_key_with_no_output_reaches_the_floor() {
         m.render(&mut out);
         out
     };
-    let dry = render(false);
-    let gated = render(true);
-    // Open while the key plays, and the key itself is not in the mix.
-    assert_eq!(gated[100], dry[100]);
-    // After 2 s of silence the detector is zero and the gain at the -80 dB floor.
-    let gain = gated[gated.len() - 1] as f64 / dry[dry.len() - 1] as f64;
-    assert!((gain - 1e-4).abs() < 1e-7, "gain {gain}");
+    let dry = render(None);
+    assert_eq!(dry[100], 0.25);
+    for (ratio, want) in [
+        // (2 - 1) · (-200 + 20) dB is under the -80 dB floor.
+        (2.0, 1e-4),
+        // 0.001 · -180 dB.
+        (1.001, 10f64.powf(-0.18 / 20.0)),
+    ] {
+        let gated = render(Some(ratio));
+        // Open while the key plays, and the key itself is not in the mix.
+        assert_eq!(gated[100], 0.25, "ratio {ratio}");
+        let gain = gated[gated.len() - 1] as f64 / 0.25;
+        assert!(
+            (gain / want - 1.0).abs() < 1e-6,
+            "ratio {ratio}: gain {gain}"
+        );
+        // The gain falls without a jump: with zero release it follows the
+        // detector's smooth decay, never more than 1% between frames after the key.
+        let jump = gated[480..]
+            .windows(2)
+            .map(|w| (w[1] as f64 / w[0] as f64 - 1.0).abs())
+            .fold(0.0, f64::max);
+        assert!(jump < 0.01, "ratio {ratio}: jump {jump}");
+    }
 }

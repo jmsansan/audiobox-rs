@@ -14,8 +14,10 @@ on the beat.
   The default hysteresis (6 dB) and hold (20 ms) ride over such gaps; with both at
   zero, a key near the threshold can close the gate between its peaks, and keys
   below 100 Hz need more of either.
-  Under -200 dBFS the detector counts as silent and is set to zero, so a closed
-  expander always reaches its floor once the key stops.
+  The detector does not fall under -200 dBFS, so a silent key reads as that level:
+  a closed expander settles at `(ratio - 1) · (-200 - closing level)` dB, never
+  below `range_db`. Any ratio of 1.6 or more reaches a -80 dB floor; a ratio near 1
+  barely expands, as its curve says.
 - **Gate.** The gate opens when the detector rises above `threshold_db`, and stays
   open while it is at or above `threshold_db - hysteresis_db`. Once it falls under
   that closing level, the gate holds open for `hold_ms`, then closes. Hysteresis
@@ -73,12 +75,15 @@ clamped to them. Defaults: -40 dBFS, 6 dB, -80 dB, 100, 0.5 ms, 20 ms, 60 ms.
 - every parameter jumping between its bounds every 250 frames with 1-frame fades:
   finite, never louder than the input, each gain step within the 1 ms
   time constant's limit, and identical in chunks;
-- all seven controls ramping together over 2000 frames, with linear and then
-  exponential fades, against a frame-by-frame model of the design within 1e-6
-  over 40,000 frames; an equal-power threshold ramp to -96 dB opening on the
+- all seven controls ramping together, over 2000 frames with linear fades and
+  then 4000 with exponential ones, against a frame-by-frame model of the design
+  within 1e-6 over 40,000 frames; each control's fade changes the output, since
+  jumping any one of them to its endpoints instead moves the model by more than
+  1e-3; an equal-power threshold ramp to -96 dB opening on the
   computed frame, and a retarget during that fade preventing it;
-- a key bus with no output opening the gate unheard, and a ratio-1.001 expander
-  reaching its -80 dB floor once the key has been silent;
+- a key bus with no output opening the gate unheard, and, once the key has been
+  silent, a ratio-2 expander at its -80 dB floor and a ratio-1.001 one at its
+  curve's gain for -200 dBFS;
 - a deterministic fixture hash and the validation of every bound.
 
 `tests/mixer_alloc.rs` installs a keyed gate and ramps its threshold while
