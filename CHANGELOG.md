@@ -16,7 +16,18 @@
 - `synth::RenderOptions` has a new public field, `periodic_loops`; struct literals
   need it, or `..RenderOptions::default()`.
 
+- `synth::Instrument` has a new public field, `stages`; struct literals need it, or
+  `..Instrument::default()`.
+
 ### Added
+
+- Multi-stage envelopes (#73): `env=ms:level,...` (up to eight linear stages) and
+  `release=ms` on melodic instruments, and `Instrument::stages`
+  (`EnvelopeStages`, `EnvelopeStage`, `MAX_ENVELOPE_STAGES`) in the API. A note
+  starts the first stage from its voice's level (silence for a free voice or a
+  pooled wavetable note), holds the last stage's level and releases from
+  wherever note-off finds it. Instruments without stages render as
+  before.
 
 - Passive bus taps (#120): `Mixer::render_with_taps` renders like `render` and
   captures any bus, the master included, before or after its fader (`TapPoint`)

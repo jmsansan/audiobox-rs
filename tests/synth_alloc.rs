@@ -57,6 +57,7 @@ fn fill_does_not_allocate_with(periodic_loops: bool) {
          instrument arp wave=saw adsr=0,0,100,10 arpeggio=0,4,7 slide=20
          instrument hat wave=noise noise=short adsr=0,20,0,0
          instrument hiss wave=noise adsr=0,60,0,0
+         instrument swell wave=triangle voices=2 env=20:0,10:100,30:40,60:20 release=40
          channel a = @lead o5 l16 L [c d e g]4
          channel b = @arp o3 l8 L [c g]4
          instrument kick drum=kick kit=electronic
@@ -66,7 +67,7 @@ fn fill_does_not_allocate_with(periodic_loops: bool) {
          instrument tom drum=tom
          instrument clap drum=clap kit=chiptune
          instrument crash drum=crash
-         channel c = l16 L [@hat o7 c @hiss o6 c]8
+         channel c = l16 L [@hat o7 c @hiss o6 c @swell o4 c]8
          channel d = @kick l8 L [c!127 c!80]8
          channel e = @snare l8 L [r c!96]8
          channel f = l16 L [@open c!100 @closed c!40]16

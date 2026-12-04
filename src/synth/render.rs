@@ -109,6 +109,9 @@ struct Plan {
     decay: u64,
     sustain: f64,
     release: u64,
+    /// Multi-stage envelope (#73): each stage's length in samples and target level.
+    stages: [(u64, f64); crate::synth::MAX_ENVELOPE_STAGES],
+    stage_count: usize,
     volume: f64,
     slide: f64,
     vibrato: Option<(f64, u64, u64)>,
@@ -189,8 +192,21 @@ impl Plan {
             waveform: instrument.waveform,
             attack: samples(e.attack_ms),
             decay: samples(e.decay_ms),
-            sustain: e.sustain as f64 / 100.0,
+            sustain: instrument
+                .stages
+                .map_or(e.sustain as f64 / 100.0, |s| s.sustain()),
             release: samples(e.release_ms),
+            stages: {
+                let mut stages = [(0, 0.0); crate::synth::MAX_ENVELOPE_STAGES];
+                for (to, s) in stages
+                    .iter_mut()
+                    .zip(instrument.stages.iter().flat_map(|s| s.stages()))
+                {
+                    *to = (samples(s.ms), s.level as f64 / 100.0);
+                }
+                stages
+            },
+            stage_count: instrument.stages.map_or(0, |s| s.stages().len()),
             volume: instrument.volume as f64 / 15.0,
             slide: instrument.slide as f64 / rate as f64,
             vibrato: instrument
@@ -261,6 +277,8 @@ enum Stage {
     Decay,
     Sustain,
     Release,
+    /// A stage of a multi-stage envelope (#73).
+    Step(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -371,7 +389,17 @@ impl Voice {
         if legato {
             return;
         }
-        self.stage = Stage::Attack;
+        // Stages start from silence on an idle voice, whatever an instant release
+        // left in its level. The ADSR keeps that level, which legacy renders pin.
+        let stages = plans[event.instrument].stage_count > 0;
+        if stages && !active {
+            self.level = 0.0;
+        }
+        self.stage = if stages {
+            Stage::Step(0)
+        } else {
+            Stage::Attack
+        };
         self.position = 0;
         self.from = self.level;
         self.elapsed = 0;
@@ -414,6 +442,15 @@ impl Voice {
             };
             self.position = 0;
             self.from = self.level;
+            // A staged note's release of 0 cuts it to silence, so whatever plays
+            // next on the voice starts from there.
+            if release == 0
+                && self
+                    .event
+                    .is_some_and(|e| plans[e.instrument].stage_count > 0)
+            {
+                self.level = 0.0;
+            }
         }
     }
     fn envelope(&mut self, plan: &Plan) -> f64 {
@@ -428,6 +465,24 @@ impl Voice {
                     break 1.0 - (1.0 - plan.sustain) * p / plan.decay as f64;
                 }
                 Stage::Decay => self.stage = Stage::Sustain,
+                Stage::Step(i) => {
+                    let i = i as usize;
+                    let (length, target) = plan.stages[i];
+                    if self.position < length {
+                        let start = if i == 0 {
+                            self.from
+                        } else {
+                            plan.stages[i - 1].1
+                        };
+                        break start + (target - start) * p / length as f64;
+                    }
+                    self.position = 0;
+                    self.stage = if i + 1 < plan.stage_count {
+                        Stage::Step(i as u8 + 1)
+                    } else {
+                        Stage::Sustain
+                    };
+                }
                 Stage::Sustain => break plan.sustain,
                 Stage::Release if self.position < plan.release => {
                     break self.from * (1.0 - p / plan.release as f64);

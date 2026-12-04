@@ -517,6 +517,39 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                     release_ms: to_u32(v[3])?,
                 };
             }
+            "env" => {
+                // Integers out of a field's range saturate, so validation reports
+                // them as out of range rather than malformed.
+                let stage = |item: &str| -> Option<super::EnvelopeStage> {
+                    let (ms, level) = item.trim().split_once(':')?;
+                    let number = |v: &str, max: u32| {
+                        let v = v.trim();
+                        let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
+                        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                            return None;
+                        }
+                        // Negative or overflowing integers become out of range.
+                        let v = if v.starts_with('-') {
+                            u64::MAX
+                        } else {
+                            v.parse().unwrap_or(u64::MAX)
+                        };
+                        Some(v.min(max as u64) as u32)
+                    };
+                    Some(super::EnvelopeStage {
+                        ms: number(ms, u32::MAX)?,
+                        level: number(level, u8::MAX as u32)? as u8,
+                    })
+                };
+                let stages = value
+                    .split(',')
+                    .map(stage)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| value_pos.syntax("env needs comma-separated ms:level stages"))?;
+                instrument.stages =
+                    Some(super::EnvelopeStages::new(&stages).map_err(|e| value_pos.wrap(e))?);
+            }
+            "release" => instrument.envelope.release_ms = to_u32(numbers(1..=1)?[0])?,
             "volume" => {
                 instrument.volume =
                     ranged(value_pos, to_u32(numbers(1..=1)?[0])?, 0..=15, "Volume")? as u8;

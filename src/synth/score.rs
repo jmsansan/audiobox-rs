@@ -160,6 +160,58 @@ impl Default for Envelope {
     }
 }
 
+/// Most stages in [`EnvelopeStages`].
+pub const MAX_ENVELOPE_STAGES: usize = 8;
+
+/// One linear segment of a multi-stage amplitude envelope (#73): from the level
+/// the previous stage reached to `level` over `ms`. A stage of 0 ms jumps.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct EnvelopeStage {
+    /// At most 60000.
+    pub ms: u32,
+    /// 0 through 100 percent.
+    pub level: u8,
+}
+
+/// A bounded multi-stage amplitude envelope (#73), in place of the attack, decay
+/// and sustain of [`Envelope`]. A note starts the first stage from the level its
+/// voice is at (silence for a free voice or a pooled wavetable note), runs the
+/// stages in order and holds the last stage's level until note-off. Note-off during any stage releases from
+/// the level reached, linearly over [`Envelope::release_ms`]. Stages are linear,
+/// fixed when the score is prepared and stored inline, without allocation.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct EnvelopeStages {
+    stages: [EnvelopeStage; MAX_ENVELOPE_STAGES],
+    len: u8,
+}
+impl EnvelopeStages {
+    /// One to [`MAX_ENVELOPE_STAGES`] stages of at most 60000 ms each, with
+    /// levels of at most 100 percent.
+    pub fn new(stages: &[EnvelopeStage]) -> Result<Self> {
+        if stages.is_empty() || stages.len() > MAX_ENVELOPE_STAGES {
+            return Err(Error::invalid("An envelope needs 1 to 8 stages"));
+        }
+        if stages.iter().any(|s| s.ms > MAX_MS || s.level > 100) {
+            return Err(Error::invalid(
+                "Envelope stages need at most 60000 ms and a level of at most 100 percent",
+            ));
+        }
+        let mut all = [EnvelopeStage::default(); MAX_ENVELOPE_STAGES];
+        all[..stages.len()].copy_from_slice(stages);
+        Ok(Self {
+            stages: all,
+            len: stages.len() as u8,
+        })
+    }
+    pub fn stages(&self) -> &[EnvelopeStage] {
+        &self.stages[..self.len as usize]
+    }
+    /// The level held after the last stage, as a fraction.
+    pub(crate) fn sustain(&self) -> f64 {
+        self.stages()[self.len as usize - 1].level as f64 / 100.0
+    }
+}
+
 /// Sinusoidal pitch modulation that starts `delay_ms` after the note starts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Vibrato {
@@ -203,6 +255,10 @@ pub struct Instrument {
     pub pluck: Option<super::Pluck>,
     pub waveform: Waveform,
     pub envelope: Envelope,
+    /// Multi-stage amplitude envelope (#73), replacing the envelope's attack,
+    /// decay and sustain, which must keep their defaults; its release still
+    /// applies. `None` keeps the ADSR.
+    pub stages: Option<EnvelopeStages>,
     /// 0 through 15. The default is 15.
     pub volume: u8,
     /// Constant pitch slide from the start of each note, in cents per second.
@@ -228,6 +284,7 @@ impl Instrument {
             pluck: None,
             waveform,
             envelope: Envelope::default(),
+            stages: None,
             volume: 15,
             slide: 0,
             vibrato: None,
@@ -266,6 +323,7 @@ impl Instrument {
                 || self.drum.is_some()
                 || self.waveform != Waveform::default()
                 || self.envelope != Envelope::default()
+                || self.stages.is_some()
                 || self.slide != 0
                 || self.vibrato.is_some()
                 || self.arpeggio.is_some()
@@ -283,6 +341,7 @@ impl Instrument {
                 || self.drum.is_some()
                 || self.waveform != Waveform::default()
                 || self.envelope != Envelope::default()
+                || self.stages.is_some()
                 || self.slide != 0
                 || self.vibrato.is_some()
                 || self.arpeggio.is_some()
@@ -341,6 +400,7 @@ impl Instrument {
             drum.validate()?;
             if self.waveform != Waveform::default()
                 || self.envelope != Envelope::default()
+                || self.stages.is_some()
                 || self.slide != 0
                 || self.vibrato.is_some()
                 || self.arpeggio.is_some()
@@ -357,6 +417,15 @@ impl Instrument {
         }
         if e.sustain > 100 {
             return Err(Error::invalid("Sustain must be 0..=100 percent"));
+        }
+        if let Some(stages) = &self.stages {
+            // Revalidates stages that a struct update may have copied around.
+            EnvelopeStages::new(stages.stages())?;
+            if e.attack_ms != 0 || e.decay_ms != 0 || e.sustain != 100 {
+                return Err(Error::invalid(
+                    "Envelope stages replace attack, decay and sustain, which keep their defaults",
+                ));
+            }
         }
         if [e.attack_ms, e.decay_ms, e.release_ms]
             .iter()
