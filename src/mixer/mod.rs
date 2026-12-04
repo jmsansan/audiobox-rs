@@ -1033,15 +1033,9 @@ impl Mixer {
             .position(|v| v.as_ref().is_some_and(|v| v.id == id))
     }
 
-    /// Asks the voice scheduler, if any, to reselect at its next quantum.
-    fn mark_scheduler(&mut self) {
-        if let Some(scheduler) = &mut self.virtualization {
-            scheduler.dirty = true;
-        }
-    }
-
     fn apply(&mut self, frame: u64, action: Action) {
-        // Routing controls mark the scheduler only when they change something.
+        // Bus pan and send gain are not part of voice scoring: they never ask the
+        // virtual voice scheduler to reselect.
         let control = matches!(action, Action::BusPan(..) | Action::SendGain(..));
         if let Some(scheduler) = self.virtualization.as_mut().filter(|_| !control) {
             scheduler.dirty = true;
@@ -1694,6 +1688,10 @@ impl MixerHandle {
         table
     }
     fn send(&mut self, frame: Option<u64>, action: Action) -> Result<()> {
+        // The mixer holds the other reference: report its loss before a full queue.
+        if Arc::strong_count(&self.outstanding) < 2 {
+            return Err(Error::invalid("The mixer was dropped"));
+        }
         if self.outstanding.load(Ordering::Acquire) >= self.queue {
             return Err(Error::limit("The mixer's command queue is full"));
         }

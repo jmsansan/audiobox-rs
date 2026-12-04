@@ -392,10 +392,7 @@ impl Mixer {
         curve: FadeCurve,
     ) {
         match &mut self.routing.graph {
-            Some(graph) => {
-                graph.nodes[bus].pan.retarget(frame, pan, len, curve);
-                self.mark_scheduler();
-            }
+            Some(graph) => graph.nodes[bus].pan.retarget(frame, pan, len, curve),
             None => self.event(MixerEvent::RoutingControlRejected(
                 BusId(bus),
                 ErrorCode::InvalidArgument,
@@ -417,10 +414,7 @@ impl Mixer {
                 .find(|e| e.send && e.destination == destination)
         });
         match edge {
-            Some(edge) => {
-                edge.gain.retarget(frame, gain, len, curve);
-                self.mark_scheduler();
-            }
+            Some(edge) => edge.gain.retarget(frame, gain, len, curve),
             None => self.event(MixerEvent::RoutingControlRejected(
                 BusId(bus),
                 ErrorCode::InvalidArgument,

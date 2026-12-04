@@ -81,8 +81,9 @@ ramp is, and commands on the same frame apply in submission order. Values are
 evaluated per frame on the mixer clock, so the output does not depend on the
 render block size. Topology, voices, insert history, taps, mute/solo and sidechain
 keys are untouched, and rendering allocates nothing. Invalid values, the master or
-a missing bus, a send to itself, and nonzero pan on a mono mixer return an error
-before enqueue. A main output is not a send (its level is the bus gain). A command
+a missing bus as the source, a send to itself, and nonzero pan on a mono mixer
+(pan 0 is accepted there) return an error before enqueue. The master is a valid
+send destination. A main output is not a send (its level is the bus gain). A command
 that finds no routing graph, or no such send, when it applies reports
 `MixerEvent::RoutingControlRejected(bus, ErrorCode::InvalidArgument)` and changes
 nothing. A later `set_routing` installs its own settings as constant values,

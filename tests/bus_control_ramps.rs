@@ -393,14 +393,17 @@ fn an_accepted_command_is_never_left_waiting_for_room() {
 }
 
 #[test]
-fn a_rejected_control_leaves_virtual_voice_selection_and_output_unchanged() {
-    let scene = |rejected: bool| {
+fn routing_controls_never_reselect_virtual_voices() {
+    // One physical slot and two voices whose scores cross at frame 34, inside the
+    // quantum from 32 to 64: reselecting at a command's frame would let the
+    // louder voice in before the quantum ends.
+    let scene = |command: u8| {
         let (mut m, mut h) = Mixer::new(MixerConfig {
             sample_rate: 1000,
             channels: 2,
-            max_voices: 8,
+            max_voices: 1,
             virtual_voices: Some(VirtualVoices {
-                capacity: 8,
+                capacity: 4,
                 threshold: 0.0,
             }),
             buses: vec!["a".into(), "b".into()],
@@ -408,34 +411,55 @@ fn a_rejected_control_leaves_virtual_voice_selection_and_output_unchanged() {
             ..Default::default()
         })
         .unwrap();
-        let a = h.bus("a").unwrap();
-        // Voices of one physical slot compete while one fades: reselection at an
-        // unscheduled frame would change which one sounds.
-        for (i, gain) in [0.9f32, 0.6, 0.3].into_iter().enumerate() {
-            let audio =
-                Arc::new(Audio::new(vec![vec![0.1 * (i + 1) as f32; 64]; 2], 1000).unwrap());
+        let (a, b) = (h.bus("a").unwrap(), h.bus("b").unwrap());
+        h.set_routing(&[BusRouting::new(a)]).unwrap();
+        for (level, fading) in [(1.0f32, true), (0.5, false)] {
+            let audio = Arc::new(Audio::new(vec![vec![level; 64]; 2], 1000).unwrap());
             let id = h
                 .play(
                     audio,
                     &Play {
                         bus: a,
-                        gain,
                         looping: Loop::Whole,
                         ..Default::default()
                     },
                 )
                 .unwrap();
-            if i == 0 {
-                h.set_gain(id, 0.0, Fade::linear(0.3)).unwrap();
+            if fading {
+                h.set_gain(id, 0.0, Fade::linear(0.068)).unwrap();
             }
         }
-        if rejected {
-            // No routing graph: refused when it applies, mid-quantum.
-            h.at(37).set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+        match command {
+            // An accepted pan that changes nothing.
+            1 => h.at(35).set_bus_pan(a, 0.0, Fade::NONE).unwrap(),
+            // A send that does not exist: refused when it applies.
+            2 => h.at(35).set_send_gain(a, b, 1.0, Fade::NONE).unwrap(),
+            _ => {}
         }
-        render(&mut m, 400, 400)
+        render(&mut m, 200, 200)
     };
-    assert_eq!(scene(true), scene(false));
+    let quiet = scene(0);
+    assert_ne!(quiet[2 * 33], quiet[2 * 100], "the selection changes");
+    assert_eq!(scene(1), quiet, "accepted no-op");
+    assert_eq!(scene(2), quiet, "rejected");
+}
+
+#[test]
+fn a_dropped_mixer_is_reported_before_a_full_queue() {
+    let (m, mut h) = Mixer::new(MixerConfig {
+        queue: 2,
+        buses: vec!["a".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let a = h.bus("a").unwrap();
+    h.at(100).set_bus_pan(a, 0.0, Fade::NONE).unwrap();
+    h.at(100).set_bus_pan(a, 0.0, Fade::NONE).unwrap();
+    let full = h.now().set_bus_pan(a, 0.0, Fade::NONE).unwrap_err();
+    assert_eq!(full.code, ErrorCode::LimitExceeded);
+    drop(m);
+    let dropped = h.now().set_bus_pan(a, 0.0, Fade::NONE).unwrap_err();
+    assert_eq!(dropped.code, ErrorCode::InvalidArgument);
 }
 
 #[test]
