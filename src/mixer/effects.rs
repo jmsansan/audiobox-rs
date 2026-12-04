@@ -78,8 +78,9 @@ pub enum MidSide {
 /// Which channels the effects after this stage process on a stereo bus (#135),
 /// until the next `Channels` stage or the end of the chain. After a
 /// [`MidSide::Encode`], `Mid` and `Side` select mid and side; otherwise they
-/// select left and right. The other channel passes unchanged, and detectors of
-/// compressors and gates hear only the selected channel. Needs a stereo mixer and
+/// select left and right. The other channel passes unchanged through scoped
+/// effects, and detectors of compressors and gates hear only the selected
+/// channel. [`MidSide`] and `Width` stages ignore the scope and process both. Needs a stereo mixer and
 /// does not ramp.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Channels {

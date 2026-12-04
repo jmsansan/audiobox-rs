@@ -380,12 +380,27 @@ fn chunked_and_ramped_processing_matches_one_block() {
     let still = scene(frames, 0);
     let multiband_only = scene(frames, 1);
     let width_only = scene(frames, 2);
-    assert_eq!(multiband_only[..2002], still[..2002]);
-    assert_ne!(multiband_only[2002..4000], still[2002..4000]);
-    assert_eq!(width_only[..4002], still[..4002]);
-    assert_ne!(width_only[4002..], still[4002..]);
-    assert_eq!(whole[..4002], multiband_only[..4002]);
-    assert_ne!(whole[4002..], multiband_only[4002..]);
+    // The first differing interleaved sample lies within a few frames after
+    // the edit's frame.
+    let onset = |a: &[f32], b: &[f32]| a.iter().zip(b).position(|(x, y)| x != y);
+    let near = |found: Option<usize>, frame: usize| {
+        found.is_some_and(|i| (2 * frame..2 * frame + 20).contains(&i))
+    };
+    assert!(
+        near(onset(&multiband_only, &still), 1000),
+        "{:?}",
+        onset(&multiband_only, &still)
+    );
+    assert!(
+        near(onset(&width_only, &still), 2000),
+        "{:?}",
+        onset(&width_only, &still)
+    );
+    assert!(
+        near(onset(&whole, &multiband_only), 2000),
+        "{:?}",
+        onset(&whole, &multiband_only)
+    );
     for block in [37, 256] {
         let chunked = scene(block, 3);
         let bits = |s: &[f32]| s.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
