@@ -664,6 +664,9 @@ pub enum MixerEvent {
     MusicRejected(music::MusicId, ErrorCode),
 }
 
+// Effect settings travel inline: boxing them would free memory on the audio
+// thread when a command applies. Queues are preallocated, so size costs no allocation.
+#[allow(clippy::large_enum_variant)]
 enum Action {
     Routing(Box<routing::Edit>),
     Effects(Box<effects::Edit>),

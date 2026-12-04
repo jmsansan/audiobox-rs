@@ -11,7 +11,9 @@
 //! oversample 2x or 4x, with a fixed latency. [`ResonantFilter`] sections take
 //! their cutoff and resonance from the ramps on every sample and keep their state;
 //! so do [`EqBand`]s with their frequency, `q` and gain. A [`Gate`] opens on its
-//! key's peak and closes into a downward expander after its hold.
+//! key's peak and closes into a downward expander after its hold. A [`Multiband`]
+//! compressor splits its input on Linkwitz-Riley crossovers; [`MidSide`],
+//! [`Channels`] and `Width` stages process the mid and side of a stereo bus.
 //! Parameter smoothing does not remove their intentional waveform discontinuities.
 //!
 //! Named buses run in combined audio/sidechain dependency order, effects before the bus fader.
@@ -45,14 +47,50 @@ use crate::{Error, ErrorCode, FadeCurve, Result};
 mod colour;
 mod filter;
 mod gate;
+mod multiband;
 pub use colour::{
     Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
 };
 pub use filter::{EqBand, EqShape, FilterSlope, ResonantFilter, ResonantMode};
 pub use gate::{GATE_DETECTOR_FALL_MS, Gate};
+pub use multiband::{Band, MAX_BANDS, MIN_CROSSOVER_HZ, Multiband};
 
 /// Maximum effects per bus, including the master.
 pub const MAX_EFFECTS: usize = 16;
+/// Automatable parameter lanes of one effect slot.
+const LANES: usize = 32;
+/// Lanes that effects other than [`Multiband`] use, evaluated every frame.
+const SHORT: usize = 8;
+
+/// A mid/side conversion stage for a stereo bus (#135).
+///
+/// `Encode` turns left/right into mid `(L + R) / 2` on the first channel and side
+/// `(L - R) / 2` on the second; `Decode` turns them back into `M + S` and `M - S`.
+/// Between them, effects process mid and side; a [`Channels`] stage limits the
+/// effects after it to one of them. Encoding then decoding returns the input
+/// within `f32` precision. Both need a stereo mixer and do not ramp.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MidSide {
+    Encode,
+    Decode,
+}
+
+/// Which channels the effects after this stage process on a stereo bus (#135),
+/// until the next `Channels` stage or the end of the chain. After a
+/// [`MidSide::Encode`], `Mid` and `Side` select mid and side; otherwise they
+/// select left and right. The other channel passes unchanged through scoped
+/// effects, and detectors of compressors and gates hear only the selected
+/// channel. [`MidSide`] and `Width` stages ignore the scope and process both. Needs a stereo mixer and
+/// does not ramp.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Channels {
+    #[default]
+    All,
+    /// The first channel: mid, or left.
+    Mid,
+    /// The second channel: side, or right.
+    Side,
+}
 
 /// Delay time in seconds or beats with an explicit tempo. To follow a tempo change,
 /// send updated settings with the new BPM; the time follows the requested ramp.
@@ -196,12 +234,23 @@ pub enum Effect {
     Eq(EqBand),
     /// Gate and downward expander, keyed from its input or another bus.
     Gate(Gate),
+    /// Two- to four-band compressor on Linkwitz-Riley crossovers.
+    Multiband(Multiband),
+    /// Mid/side encoding or decoding of a stereo bus.
+    MidSide(MidSide),
+    /// Limits the following effects to one channel of a stereo bus.
+    Channels(Channels),
+    /// Stereo width: scales the side of a stereo bus by `width`, 0..=4, keeping
+    /// the mid. 0 is mono, 1 unchanged, 2 doubles the side. Ramps.
+    Width {
+        width: f32,
+    },
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Settings {
     kind: u8,
-    values: [f64; 8],
+    values: [f64; LANES],
     key: Option<usize>,
     capacity: f64,
 }
@@ -209,7 +258,7 @@ impl Effect {
     fn settings(self, rate: u32, bus: BusId, buses: usize) -> Result<Settings> {
         let mut s = Settings {
             kind: 0,
-            values: [0.0; 8],
+            values: [0.0; LANES],
             key: None,
             capacity: 0.0,
         };
@@ -305,8 +354,26 @@ impl Effect {
             }
             Self::Gate(g) => {
                 s.kind = 12;
-                s.values = g.values()?;
+                s.values = short(g.values()?);
                 s.key = key(g.sidechain, bus, buses)?;
+            }
+            Self::Multiband(m) => {
+                s.kind = 13;
+                s.values = m.values(rate)?;
+                s.capacity = m.bands as f64;
+            }
+            Self::MidSide(mode) => {
+                s.kind = 14;
+                s.capacity = f64::from(u8::from(mode == MidSide::Decode));
+            }
+            Self::Channels(channels) => {
+                s.kind = 15;
+                s.capacity = channels as u8 as f64;
+            }
+            Self::Width { width } => {
+                s.kind = 16;
+                within(width as f64, 0.0, 4.0)?;
+                s.values[0] = width as f64;
             }
         }
         Ok(s)
@@ -327,8 +394,15 @@ fn key(sidechain: Option<BusId>, bus: BusId, buses: usize) -> Result<Option<usiz
         key => Ok(key.map(|k| k.0)),
     }
 }
-fn widen(v: [f64; 6]) -> [f64; 8] {
-    [v[0], v[1], v[2], v[3], v[4], v[5], 0.0, 0.0]
+fn widen(v: [f64; 6]) -> [f64; LANES] {
+    let mut lanes = [0.0; LANES];
+    lanes[..6].copy_from_slice(&v);
+    lanes
+}
+fn short(v: [f64; SHORT]) -> [f64; LANES] {
+    let mut lanes = [0.0; LANES];
+    lanes[..SHORT].copy_from_slice(&v);
+    lanes
 }
 /// The one-pole TPT coefficient `g / (1 + g)` of a first-order filter. Validation
 /// accepts the `f32` just above 0.45 × the rate; it is clamped to that bound.
@@ -353,7 +427,7 @@ pub(super) struct Chain {
 }
 struct Node {
     settings: Settings,
-    ramps: [Ramp; 8],
+    ramps: [Ramp; LANES],
     state: State,
 }
 enum State {
@@ -361,6 +435,9 @@ enum State {
     Resonant(Box<filter::Resonant>),
     Eq(Box<filter::Equalizer>),
     Gate(Box<gate::GateState>),
+    Multiband(Box<multiband::MultibandState>),
+    /// Mid/side, channel scope and width keep no state.
+    Stereo,
     Filter {
         memory: [f64; 8],
         cutoff: f64,
@@ -438,6 +515,25 @@ impl Chain {
             .iter()
             .map(|e| e.settings(rate, bus, buses))
             .collect::<Result<_>>()?;
+        if ch != 2 && settings.iter().any(|s| matches!(s.kind, 14..=16)) {
+            return Err(Error::invalid(
+                "Mid/side, channel and width stages need a stereo mixer",
+            ));
+        }
+        // Width works on left and right: refuse it inside an encoded section.
+        // Mid/side modes cannot change later, so this holds for the chain's life.
+        let mut encoded = false;
+        for s in &settings {
+            match s.kind {
+                14 => encoded = s.capacity == 0.0,
+                16 if encoded => {
+                    return Err(Error::invalid(
+                        "Width needs left/right input, outside a mid/side section",
+                    ));
+                }
+                _ => {}
+            }
+        }
         let nodes = settings
             .into_iter()
             .map(|s| {
@@ -477,6 +573,11 @@ impl Chain {
                     10 => State::Resonant(Box::new(filter::Resonant::new(s.capacity, rate))),
                     11 => State::Eq(Box::new(filter::Equalizer::new(s.capacity, rate))),
                     12 => State::Gate(Box::new(gate::GateState::new(rate))),
+                    13 => State::Multiband(Box::new(multiband::MultibandState::new(
+                        s.capacity as usize,
+                        rate,
+                    ))),
+                    14..=16 => State::Stereo,
                     _ => State::Colour(colour::Processor::new(
                         s.kind,
                         rate,
@@ -497,7 +598,8 @@ impl Chain {
         self.nodes.get(slot).is_some_and(|n| {
             n.settings.kind == settings.kind
                 && (settings.kind != 3 || settings.capacity <= n.settings.capacity)
-                && (!matches!(settings.kind, 9..=11) || settings.capacity == n.settings.capacity)
+                && (!matches!(settings.kind, 9..=11 | 13..=15)
+                    || settings.capacity == n.settings.capacity)
         })
     }
     fn update(&mut self, slot: usize, settings: Settings, clock: u64, len: u64, curve: FadeCurve) {
@@ -516,17 +618,43 @@ impl Chain {
 }
 
 impl Node {
-    fn process(&mut self, clock: u64, rate: u32, ch: usize, out: &mut [f32], key: Option<&[f32]>) {
+    /// Processes `out` in place. `scope` carries the chain's [`Channels`] stage: 0
+    /// all, 1 the first channel, 2 the second.
+    fn process(
+        &mut self,
+        clock: u64,
+        rate: u32,
+        ch: usize,
+        out: &mut [f32],
+        key: Option<&[f32]>,
+        scope: &mut u8,
+    ) {
         let kind = self.settings.kind;
+        if kind == 15 {
+            *scope = self.settings.capacity as u8;
+            return;
+        }
+        // The channel a scope leaves alone: it is silenced for the effect, so
+        // detectors hear only the selected channel, then restored.
+        let other = match (*scope, kind) {
+            (_, 14 | 16) | (0, _) => None,
+            (s, _) => Some(2 - s as usize),
+        };
         for (i, frame) in out.chunks_exact_mut(ch).enumerate() {
-            let p = self.ramps.map(|r| r.value(clock + i as u64));
+            let at = clock + i as u64;
+            let p: [f64; SHORT] = std::array::from_fn(|l| self.ramps[l].value(at));
             // Linked peak of the key frame, or of this effect's input.
+            // A channel scope also limits an external key to the selected channel.
             let peak = |key: Option<&[f32]>, x: &[f64; 8]| {
                 if let Some(key) = key {
-                    key[i * ch..i * ch + ch]
-                        .iter()
-                        .map(|&v| finite(v as f64).abs())
-                        .fold(0.0, f64::max)
+                    let frame = &key[i * ch..i * ch + ch];
+                    match other {
+                        Some(o) => finite(frame[1 - o] as f64).abs(),
+                        None => frame
+                            .iter()
+                            .map(|&v| finite(v as f64).abs())
+                            .fold(0.0, f64::max),
+                    }
                 } else {
                     x[..ch].iter().map(|v| v.abs()).fold(0.0, f64::max)
                 }
@@ -535,7 +663,27 @@ impl Node {
             for c in 0..ch {
                 x[c] = finite(frame[c] as f64);
             }
+            let kept = other.map(|c| std::mem::take(&mut x[c]));
             match &mut self.state {
+                State::Multiband(bands) => {
+                    let mut lanes = [0.0; LANES];
+                    let used = MAX_BANDS - 1 + 5 * MAX_BANDS;
+                    lanes[..SHORT].copy_from_slice(&p);
+                    for (l, lane) in lanes.iter_mut().enumerate().take(used).skip(SHORT) {
+                        *lane = self.ramps[l].value(at);
+                    }
+                    bands.process(&mut x, &lanes, ch);
+                }
+                State::Stereo => match kind {
+                    14 if self.settings.capacity == 0.0 => {
+                        (x[0], x[1]) = ((x[0] + x[1]) * 0.5, (x[0] - x[1]) * 0.5);
+                    }
+                    14 => (x[0], x[1]) = (x[0] + x[1], x[0] - x[1]),
+                    _ => {
+                        let (mid, side) = ((x[0] + x[1]) * 0.5, (x[0] - x[1]) * 0.5 * p[0]);
+                        (x[0], x[1]) = (mid + side, mid - side);
+                    }
+                },
                 State::Colour(processor) => processor.process(&mut x, p, rate, ch),
                 State::Resonant(filter) => filter.process(&mut x, p, ch),
                 State::Eq(band) => band.process(&mut x, p, ch),
@@ -637,6 +785,9 @@ impl Node {
                         x[c] = x[c] * (1.0 - p[2]) + wet * p[2];
                     }
                 }
+            }
+            if let (Some(c), Some(kept)) = (other, kept) {
+                x[c] = kept;
             }
             for c in 0..ch {
                 frame[c] = finite(x[c]) as f32;
@@ -781,6 +932,8 @@ impl Commands<'_> {
     }
 }
 
+// Borrowed only during an application-time topology check, on the stack.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Change<'a> {
     Current,
     Chain(usize, Option<&'a Chain>),
@@ -867,6 +1020,7 @@ impl Mixer {
                 }
             } else {
                 if let Some(chain) = &mut bus.effects {
+                    let mut scope = 0;
                     for effect in &mut chain.nodes {
                         let key = effect.settings.key.map(|key| {
                             if key < b {
@@ -875,7 +1029,7 @@ impl Mixer {
                                 &after[key - b - 1].buffer[..out.len()]
                             }
                         });
-                        effect.process(bus.effect_clock, self.rate, ch, buffer, key);
+                        effect.process(bus.effect_clock, self.rate, ch, buffer, key, &mut scope);
                     }
                 }
                 bus.effect_clock += frames as u64;
@@ -1036,6 +1190,7 @@ impl Mixer {
             } else {
                 if let Some(chain) = &mut bus.effects {
                     // Each node only needs its own key; splitting gives disjoint borrows.
+                    let mut scope = 0;
                     for node in &mut chain.nodes {
                         let key = node.settings.key.map(|key| {
                             if key < b {
@@ -1044,7 +1199,7 @@ impl Mixer {
                                 &after[key - b - 1].buffer[..out.len()]
                             }
                         });
-                        node.process(bus.effect_clock, self.rate, ch, buffer, key);
+                        node.process(bus.effect_clock, self.rate, ch, buffer, key, &mut scope);
                     }
                 }
                 bus.effect_clock += frames as u64;
