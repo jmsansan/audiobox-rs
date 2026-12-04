@@ -16,8 +16,9 @@ on the beat.
   below 100 Hz need more of either.
   The detector does not fall under -200 dBFS, so a silent key reads as that level:
   a closed expander settles at `(ratio - 1) · (-200 - closing level)` dB, never
-  below `range_db`. Any ratio of 1.6 or more reaches a -80 dB floor; a ratio near 1
-  barely expands, as its curve says.
+  below `range_db`. The closing level is at least -120 dBFS, so any ratio of 2 or
+  more reaches a -80 dB floor at every setting; a ratio near 1 barely expands, as
+  its curve says.
 - **Gate.** The gate opens when the detector rises above `threshold_db`, and stays
   open while it is at or above `threshold_db - hysteresis_db`. Once it falls under
   that closing level, the gate holds open for `hold_ms`, then closes. Hysteresis

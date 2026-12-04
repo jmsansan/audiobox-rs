@@ -728,11 +728,17 @@ fn a_silent_key_with_no_output_settles_on_the_expander_curve() {
             "ratio {ratio}: gain {gain}"
         );
         // The gain falls without a jump: with zero release it follows the
-        // detector's smooth decay, never more than 1% between frames after the key.
+        // detector's 10 ms decay, so no step after the key exceeds `ratio - 1`
+        // times that decay's 0.018 dB per frame (plus f32 rounding), down to
+        // the detector's floor.
+        let limit = (ratio as f64 - 1.0) * 20.0 / std::f64::consts::LN_10 / (0.010 * RATE as f64);
         let jump = gated[480..]
             .windows(2)
-            .map(|w| (w[1] as f64 / w[0] as f64 - 1.0).abs())
+            .map(|w| (20.0 * (w[1] as f64 / w[0] as f64).log10()).abs())
             .fold(0.0, f64::max);
-        assert!(jump < 0.01, "ratio {ratio}: jump {jump}");
+        assert!(
+            jump <= limit + 2e-6,
+            "ratio {ratio}: step {jump} dB, limit {limit}"
+        );
     }
 }
