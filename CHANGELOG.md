@@ -18,6 +18,13 @@
 
 ### Added
 
+- Passive bus taps (#120): `Mixer::render_with_taps` renders like `render` and
+  captures any bus, the master included, before or after its fader (`TapPoint`)
+  into caller-owned buffers aligned with the output, for offline stems. Taps
+  only read: the output, effects, sidechain keys, mute/solo and routing are those
+  of a plain render, bit for bit, in any block size, and rendering allocates
+  nothing. `docs/bus-routing.md` documents the placement.
+
 - Continuous bus pan and send gain (#119): `MixerHandle::set_bus_pan` and
   `set_send_gain` (and their `Commands` forms for `handle.at(frame)`) ramp a named
   bus's pan and an existing send's gain with the bus-gain fade curves, inside the

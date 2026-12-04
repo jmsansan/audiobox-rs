@@ -114,6 +114,61 @@ that bus's inserts/effect clock once its fade finishes. A paused group gates its
 incoming audio but does not recursively freeze child voices; those children and
 their bypass sends keep advancing. Master pause freezes all voices and bus DSP.
 
+## Bus taps for stems
+
+`Mixer::render_with_taps(out, taps)` renders exactly like `render(out)` and also
+captures buses over the same frames (#120), for offline stems and alignment
+checks. Each `Tap` names a bus, a `TapPoint` and a caller-owned interleaved
+buffer as long as `out`; the call overwrites it from its start. Taps only read:
+the output, voices, inserts, sidechain keys, mute/solo selection and routes are
+those of a plain render, bit for bit. A tap with a bus index this mixer lacks or
+a buffer of another length returns `InvalidArgument` before anything renders. A
+`BusId` carries no mixer identity, so take tap buses from this mixer's handle.
+
+```rust
+use audiobox::mixer::{BusId, Mixer, MixerConfig, Tap, TapPoint};
+
+let (mut mixer, handle) = Mixer::new(MixerConfig {
+    buses: vec!["lead".into()],
+    ..Default::default()
+})?;
+let lead = handle.bus("lead").unwrap();
+let mut out = vec![0.0; 512 * mixer.channels()];
+let (mut stem, mut mix) = (vec![0.0; out.len()], vec![0.0; out.len()]);
+mixer.render_with_taps(&mut out, &mut [
+    Tap { bus: lead, point: TapPoint::PostFader, out: &mut stem },
+    Tap { bus: BusId::MASTER, point: TapPoint::PreFader, out: &mut mix },
+])?;
+# Ok::<(), audiobox::Error>(())
+```
+
+- `PreFader` reads a named bus where a pre-fader send does: its summed input after
+  inserts and the pause fade, before gain and pan.
+- `PostFader` reads it where its main output does: after gain and pan.
+- On the master, `PreFader` is the final mix before the master gain and
+  `PostFader` the mix after it, before the limiter. `out` includes the limiter,
+  so with a look-ahead the output lags this tap by `lookahead_ms`.
+
+Named bus taps exclude the master gain and the master pause fade; once a master
+pause completes, voices and bus DSP freeze and every tap is silent. Taps read a
+bus before routing gates its outputs: a muted bus still captures its own signal,
+which its routes no longer carry. A bus that a solo leaves off every selected path
+captures silence, insert tails included, while a destination's taps hear only the
+routes that reach it. Without a routing graph, every bus is its own stem of the
+master: a named bus's post-fader tap is its signal at its gain and pause.
+
+Frame zero of every tap is the first frame of `out`, whatever the internal segment
+boundaries; taps are as independent of the render block size as `out` is (a
+stream that underruns can recover at a different frame in other block sizes, as
+with plain rendering). A valid call allocates nothing and takes no lock. With
+effects or a routing graph, a tap costs one copy, and a pre-fader tap one gain
+pass. Without them, a named bus tap costs one gain pass, the master's post-fader
+tap one copy and its pre-fader tap one gain pass per bus. `tests/bus_taps.rs`
+checks the output against plain renders on the flat, insert/sidechain/saturation,
+routed and virtual-voice paths, block-size invariance, each placement against
+gain, pan, pause and master-gain ramps, the pre-limiter master, mute and solo,
+invalid taps and allocation-free rendering.
+
 ## Solo and sidechains
 
 With no solo bus, all routes and directly assigned voices are eligible. With one
