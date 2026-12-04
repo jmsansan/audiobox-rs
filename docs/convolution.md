@@ -42,51 +42,82 @@ scales each channel to unit energy, so white noise keeps its level).
 
 The output is `dry × (1 - mix) + wet × mix`, where the wet signal is the
 convolution scaled by `gain_db`. `mix` is 0..=1 and `gain_db` -48..=24 dB; both
-ramp with `set_effect`, sample by sample. The response itself is structural: a
-`set_effect` that changes it is refused when it applies, with
-`MixerEvent::EffectsRejected`; install a new chain instead, which starts from
-silent history (the old tail stops at once).
+ramp with `set_effect`, sample by sample (the gain moves in dB). The response
+itself is structural: a `set_effect` that changes it is refused when it applies,
+with `MixerEvent::EffectsRejected`; install a new chain instead, which starts
+from silent history (the old tail stops at once).
 
 There is **no latency**. The first `CONVOLUTION_BLOCK` (256) taps run as a
 direct convolution per sample; the rest is split into 256-tap partitions
 convolved by overlap-save with 512-point transforms, using input blocks that are
 complete before their output is due. The wet signal is therefore aligned with
 the dry one, and the output does not depend on how frames are split into render
-calls (tested bit for bit from 1 to 14 000 frames per call). Against a direct
-convolution in `f64`, errors stay below 1e-5 on noise (the output is `f32`).
-Tails ring out for the response's length after the input stops, and end
-exactly with it.
+calls (tested bit for bit from 1 to 14 000 frames per call). On the test
+fixtures (decaying-noise responses of up to 3000 taps on noise), errors against
+a direct convolution in `f64` stay below 1e-5; the output is `f32`.
+
+Tails ring out for the response's length after the input stops, and **end
+exactly**: once a channel's last nonzero input is a full response length back,
+its wet signal is exactly zero rather than transform roundoff.
+
+`Channels::Mid`/`Side` (and left/right) scoping works as for other effects:
+after `MidSide::Encode` and `Channels::Side`, only the side is convolved (with
+the response's second channel, if it has two) and the mid passes unchanged. The
+unselected channel is fed silence, so it costs almost nothing (see below).
 
 ## Cost
 
-Per channel and sample: 256 multiply-adds for the head, plus per 256-sample
-block two 512-point transforms and one complex multiply-add per partition and
-bin. The block work runs inside the render call that completes the block, so a
-long response costs most in that call; at 48 kHz a 4 s response has 750
-partitions. Memory per installed effect and channel is about 16 bytes per tap of
-input spectra, plus the prepared response (about 16 bytes per tap and response
-channel, shared).
+Per channel and sample: 256 multiply-adds for the head; per 256-frame block,
+two 512-point transforms and one complex multiply-add per partition and bin. At
+48 kHz a 4 s response has 750 partitions. The partition work is **spread over
+the frames**: while a block plays, the partitions that need only completed
+blocks accumulate a few per frame, and the frame completing a block adds only
+the newest block against one partition and transforms the sum back. No render
+call carries a whole block of partition work, so short callbacks stay close to
+the average cost.
+
+A channel whose input has been exactly silent for the response's length skips
+the head, and after two more blocks the partition work too, until sound
+resumes: a silent bus, or the channel a scope leaves out, costs a few
+operations per frame.
+
+Memory per installed effect and channel is about 16 bytes per response tap
+(stored input spectra), plus the prepared response (about 16 bytes per tap and
+response channel, shared by every effect that uses it).
 
 `examples/convolution.rs` renders listening fixtures (`dry`, `cabinet`, `room`,
-`hall`) and measures the render cost of a stereo 48 kHz loop in 512-frame
-blocks, in seconds of rendering per second of audio:
+`hall`) and measures a stereo 48 kHz loop. On the development machine (Ryzen 7
+1700X, 2026-12-04): the cost in 512-frame calls, as seconds of rendering per
+second of audio, and the longest 128-frame call (2.67 ms of audio), each the
+best of three runs:
 
-| Response | Length | Cost |
-| --- | --- | --- |
-| None | - | 0.0008 |
-| Cabinet, mono | 20 ms | 0.031 |
-| Room, stereo | 1.2 s | 0.060 |
-| Hall, stereo | 4 s | 0.225 |
+| Response | Length | Cost | Longest 128-frame call |
+| --- | --- | --- | --- |
+| None | - | 0.0009 | 0.009 ms |
+| Cabinet, mono | 20 ms | 0.034 | 0.14 ms |
+| Room, stereo | 1.2 s | 0.064 | 0.32 ms |
+| Hall, stereo | 4 s | 0.239 | 1.08 ms |
+
+A 4 s stereo hall takes about a quarter of a core; use shorter responses, or one
+shared reverb bus fed by sends, for several sources.
 
 Rendering allocates nothing; the state is allocated when the chain is installed.
+Replaced chains, and with them their references to prepared responses, are
+returned to the control thread and freed by `MixerHandle::poll_event`. As with
+other effects, a chain still installed when the `Mixer` itself is dropped is
+freed by that drop, so a real-time host should drop the `Mixer` off the audio
+thread.
 
 ## Tests
 
 `tests/convolution.rs` checks that a click reproduces the response from frame 0
 for lengths around the partition size (1, 255, 256, 257, 1000 and 24 000 taps)
-with nothing after the tail, noise against a direct convolution, the dry/wet
-blend and gain, mono and per-channel responses on a stereo mixer, block-size
-invariance, ramps of mix and gain (identical in any block size, dry before and
-wet after), validation of responses and settings including ids from another
-handle and the limit per handle, refused impulse changes, and allocation-free
-rendering.
+with exact zeros after the tail, exact zeros after loud final taps and input
+resuming after silence at every phase around the skip points (against a direct
+convolution), noise against a direct convolution, the dry/wet blend and gain,
+mono and per-channel responses on a stereo mixer, a side-scoped convolution
+between mid/side stages with the mid untouched, block-size invariance, ramps of
+mix and gain (identical in any block size, dry before, wet after and the blend
+during the fade), validation of responses and settings including ids from
+another handle and the limit per handle, refused impulse changes, and
+allocation-free rendering.

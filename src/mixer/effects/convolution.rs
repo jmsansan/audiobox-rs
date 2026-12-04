@@ -137,6 +137,8 @@ impl Fft {
 /// spectra of the later partitions, per response channel.
 pub(super) struct Impulse {
     channels: usize,
+    /// Length in frames.
+    frames: usize,
     /// Partitions, the first being the direct taps.
     partitions: usize,
     /// `[channel][tap]`, the first [`B`] taps, zero-padded.
@@ -190,6 +192,7 @@ impl Impulse {
         }
         Ok(Self {
             channels: data.len(),
+            frames,
             partitions,
             head,
             spectra,
@@ -200,6 +203,12 @@ impl Impulse {
 
 /// One installed convolution: input history, the spectra of past input blocks
 /// and the partition output due over the current block, per mixer channel.
+///
+/// The partition work is spread over the frames: while a block plays, the
+/// partitions that use only completed blocks accumulate into `pending`, a few
+/// per frame; the frame that completes the block adds just its own spectrum
+/// against the second partition, and transforms the sum back. So no render call
+/// carries a whole block of partition work.
 pub(super) struct ConvolutionState {
     impulse: Arc<Impulse>,
     channels: usize,
@@ -209,16 +218,25 @@ pub(super) struct ConvolutionState {
     history: Vec<Vec<f64>>,
     /// Write position in `history`.
     cursor: usize,
+    /// Per channel, consecutive exact-zero inputs up to this frame (saturating).
+    /// At `frames` or more the wet signal is exactly zero.
+    quiet: Vec<usize>,
+    /// Per channel, whether every stored block spectrum is zero (the input was
+    /// silent for `frames + 2 * B` at the last block end). The partition work
+    /// is then skipped, so a silent or scoped-out channel costs almost nothing.
+    silent: Vec<bool>,
     /// `[channel][2 * B]`: the previous and current input blocks.
     blocks: Vec<Vec<f64>>,
     /// `[channel][slot * BINS + bin]`: spectra of the last `partitions - 1`
     /// input-block pairs, a ring indexed by `ring`.
     past: Vec<Vec<Complex>>,
     ring: usize,
+    /// `[channel][BINS]`: partitions from the third on, accumulated for the
+    /// next block during this one.
+    pending: Vec<Vec<Complex>>,
     /// `[channel][B]`: what the partitions contribute to the current block.
     due: Vec<Vec<f64>>,
     scratch: Vec<Complex>,
-    sum: Vec<Complex>,
 }
 impl ConvolutionState {
     pub(super) fn new(impulse: Arc<Impulse>, channels: usize) -> Self {
@@ -228,12 +246,14 @@ impl ConvolutionState {
             at: 0,
             history: vec![vec![0.0; 2 * B]; channels],
             cursor: 0,
+            quiet: vec![usize::MAX; channels],
+            silent: vec![true; channels],
             blocks: vec![vec![0.0; 2 * B]; channels],
             past: vec![vec![(0.0, 0.0); slots * BINS]; channels],
             ring: 0,
+            pending: vec![vec![(0.0, 0.0); BINS]; channels],
             due: vec![vec![0.0; B]; channels],
             scratch: vec![(0.0, 0.0); N],
-            sum: vec![(0.0, 0.0); BINS],
             impulse,
         }
     }
@@ -244,20 +264,50 @@ impl ConvolutionState {
     pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 8]) {
         let (mix, gain) = (p[0], db_to_gain(p[1]));
         let impulse = &*self.impulse;
+        let slots = impulse.partitions - 1;
+        // This frame's share of partitions 2..slots (0-based in the ring).
+        let early = slots.saturating_sub(1);
+        let from = 2 + self.at * early / B;
+        let to = 2 + (self.at + 1) * early / B;
         for c in 0..self.channels {
             let history = &mut self.history[c];
             history[self.cursor] = x[c];
             history[self.cursor + B] = x[c];
             self.blocks[c][B + self.at] = x[c];
-            // history[cursor + 1 ..= cursor + B] holds x[n - B + 1 ..= n] oldest
-            // first; the head runs newest first.
-            let recent = &history[self.cursor + 1..self.cursor + 1 + B];
-            let head = &impulse.head[c.min(impulse.channels - 1)];
-            let mut wet = self.due[c][self.at];
-            for (h, s) in head.iter().zip(recent.iter().rev()) {
-                wet += h * s;
-            }
+            self.quiet[c] = if x[c] == 0.0 {
+                self.quiet[c].saturating_add(1)
+            } else {
+                0
+            };
+            // The output is exactly zero once the last nonzero input is past the
+            // response, rather than transform roundoff.
+            let wet = if self.quiet[c] >= impulse.frames {
+                0.0
+            } else {
+                // history[cursor + 1 ..= cursor + B] holds x[n - B + 1 ..= n]
+                // oldest first; the head runs newest first.
+                let recent = &history[self.cursor + 1..self.cursor + 1 + B];
+                let head = &impulse.head[c.min(impulse.channels - 1)];
+                let mut wet = self.due[c][self.at];
+                for (h, s) in head.iter().zip(recent.iter().rev()) {
+                    wet += h * s;
+                }
+                wet
+            };
             x[c] = x[c] * (1.0 - mix) + wet * gain * mix;
+            if !self.silent[c] {
+                let spectra = &impulse.spectra[c.min(impulse.channels - 1)];
+                for p in from..to {
+                    Self::accumulate(
+                        &mut self.pending[c],
+                        &self.past[c],
+                        spectra,
+                        p,
+                        slots,
+                        self.ring,
+                    );
+                }
+            }
         }
         self.cursor = (self.cursor + 1) % B;
         self.at += 1;
@@ -267,35 +317,56 @@ impl ConvolutionState {
         }
     }
 
-    /// After a full block: stores its spectrum and computes what the partitions
-    /// contribute to the next block, from this and earlier blocks.
+    /// Adds partition `p` (1-based) times the input pair it meets for the next
+    /// block into `pending[c]`: the pair ending `p - 1` blocks before the one
+    /// that completes at the next block end.
+    fn accumulate(
+        pending: &mut [Complex],
+        past: &[Complex],
+        spectra: &[Complex],
+        p: usize,
+        slots: usize,
+        ring: usize,
+    ) {
+        let block = (ring + slots + 1 - p) % slots;
+        let x = &past[block * BINS..(block + 1) * BINS];
+        let h = &spectra[(p - 1) * BINS..p * BINS];
+        for ((s, &(xr, xi)), &(hr, hi)) in pending.iter_mut().zip(x).zip(h) {
+            s.0 += xr * hr - xi * hi;
+            s.1 += xr * hi + xi * hr;
+        }
+    }
+
+    /// After a full block: stores its spectrum, adds it against the second
+    /// partition to the pending sum and transforms the sum into what the
+    /// partitions contribute to the next block.
     fn end_block(&mut self) {
         let impulse = &*self.impulse;
         let slots = impulse.partitions - 1;
         for c in 0..self.channels {
-            if slots > 0 {
+            // A pair with input from the last `frames + 2 * B` frames can still
+            // be in the ring; once there is none, every stored spectrum is zero,
+            // and so is the partition output, so the ring is not written.
+            let silent = self.quiet[c] >= impulse.frames + 2 * B;
+            if slots > 0 && !silent {
                 let ring = &mut self.past[c];
                 let slot = &mut ring[self.ring * BINS..(self.ring + 1) * BINS];
                 impulse
                     .fft
                     .real_spectrum(&self.blocks[c], &mut self.scratch, slot);
-                // Partition p meets the block p - 1 before this one.
-                self.sum.fill((0.0, 0.0));
                 let spectra = &impulse.spectra[c.min(impulse.channels - 1)];
-                for p in 1..=slots {
-                    let block = (self.ring + slots + 1 - p) % slots;
-                    let x = &ring[block * BINS..(block + 1) * BINS];
-                    let h = &spectra[(p - 1) * BINS..p * BINS];
-                    for ((s, &(xr, xi)), &(hr, hi)) in self.sum.iter_mut().zip(x).zip(h) {
-                        s.0 += xr * hr - xi * hi;
-                        s.1 += xr * hi + xi * hr;
-                    }
-                }
-                impulse.fft.inverse_real(&self.sum, &mut self.scratch);
+                Self::accumulate(&mut self.pending[c], ring, spectra, 1, slots, self.ring);
+                impulse
+                    .fft
+                    .inverse_real(&self.pending[c], &mut self.scratch);
                 for (d, s) in self.due[c].iter_mut().zip(&self.scratch[B..]) {
                     *d = s.0;
                 }
+            } else {
+                self.due[c].fill(0.0);
             }
+            self.pending[c].fill((0.0, 0.0));
+            self.silent[c] = silent;
             let block = &mut self.blocks[c];
             block.copy_within(B.., 0);
         }

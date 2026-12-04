@@ -11,7 +11,8 @@
 //! - `hall.wav`: a 4 s stereo hall at 30% wet, its wet level swept from -12 dB to
 //!   0 dB over the first 6 s;
 //!
-//! and `report.csv` with the render cost of each response.
+//! and `report.csv` with the render cost of each response and its longest
+//! 128-frame render call.
 use audiobox::mixer::effects::{Convolution, Effect};
 use audiobox::mixer::{BusId, Fade, Mixer, MixerConfig, Play};
 use audiobox::synth::Score;
@@ -108,7 +109,8 @@ type Move = (f32, f64, f64);
 type Fixture<'a> = (&'a str, Option<&'a Audio>, f32, f32, Vec<Move>);
 
 /// Renders `input` through a master convolution with `response` at `mix`,
-/// applying `moves`. Returns the audio and its cost in seconds per second.
+/// applying `moves`, in calls of `block` frames. Returns the audio, its cost in
+/// seconds per second and the longest call in seconds.
 fn render(
     input: &Audio,
     response: Option<&Audio>,
@@ -116,7 +118,8 @@ fn render(
     gain_db: f32,
     moves: &[Move],
     frames: usize,
-) -> Result<(Audio, f64)> {
+    block: usize,
+) -> Result<(Audio, f64, f64)> {
     let rate = input.sample_rate();
     let (mut mixer, mut handle) = Mixer::new(MixerConfig {
         sample_rate: rate,
@@ -156,14 +159,17 @@ fn render(
     )?;
     let mut out = vec![0.0f32; frames * 2];
     let clock = Instant::now();
-    for block in out.chunks_mut(512 * 2) {
-        mixer.render(block);
+    let mut longest = 0.0f64;
+    for chunk in out.chunks_mut(block * 2) {
+        let call = Instant::now();
+        mixer.render(chunk);
+        longest = longest.max(call.elapsed().as_secs_f64());
     }
     let cost = clock.elapsed().as_secs_f64() / (frames as f64 / rate as f64);
     let data = (0..2)
         .map(|c| out.iter().skip(c).step_by(2).copied().collect())
         .collect();
-    Ok((Audio::new(data, rate)?, cost))
+    Ok((Audio::new(data, rate)?, cost, longest))
 }
 
 fn main() -> Result<()> {
@@ -184,27 +190,31 @@ fn main() -> Result<()> {
         ("hall", Some(&hall), 0.3, -12.0, vec![(0.0, 0.0, 6.0)]),
     ];
     for (name, response, mix, gain_db, moves) in &fixtures {
-        let (audio, _) = render(&input, *response, *mix, *gain_db, moves, frames)?;
+        let (audio, ..) = render(&input, *response, *mix, *gain_db, moves, frames, 512)?;
         std::fs::write(
             dir.join(format!("{name}.wav")),
             encode(&audio, AudioFormat::Wav)?,
         )?;
     }
-    // Cost: the best of three runs over 4 s of the loop, so other load counts less.
+    // Cost: the best of three runs over 4 s of the loop in 512-frame calls, so
+    // other load counts less; and the longest 128-frame call (2.7 ms of audio),
+    // which carries a whole block of partition work.
     let span = 4 * rate as usize;
-    let mut report = String::from("response,frames,seconds_per_second\n");
+    let mut report = String::from("response,frames,seconds_per_second,longest_128_frame_call_ms\n");
     for (name, response) in [
         ("none", None),
         ("cabinet", Some(&cabinet)),
         ("room", Some(&room)),
         ("hall", Some(&hall)),
     ] {
-        let mut best = f64::MAX;
+        let (mut best, mut longest) = (f64::MAX, f64::MAX);
         for _ in 0..3 {
-            best = best.min(render(&input, response, 0.5, 0.0, &[], span)?.1);
+            best = best.min(render(&input, response, 0.5, 0.0, &[], span, 512)?.1);
+            longest = longest.min(render(&input, response, 0.5, 0.0, &[], span, 128)?.2);
         }
         let length = response.map_or(0, Audio::frames);
-        let _ = writeln!(report, "{name},{length},{best:.5}");
+        let longest = longest * 1000.0;
+        let _ = writeln!(report, "{name},{length},{best:.5},{longest:.3}");
     }
     std::fs::write(dir.join("report.csv"), &report)?;
     print!("{report}");

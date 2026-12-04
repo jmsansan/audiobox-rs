@@ -138,8 +138,92 @@ fn a_click_reproduces_the_response_with_no_latency() {
                 "{frames} frames, sample {i}: {o} vs {r}"
             );
         }
-        // The tail ends with the response.
-        assert!(out[frames..].iter().all(|s| s.abs() < 1e-6), "{frames}");
+        // The tail ends exactly with the response.
+        assert!(out[frames..].iter().all(|&s| s == 0.0), "{frames}");
+    }
+}
+
+#[test]
+fn tails_end_exactly_and_sound_resumes_after_silence() {
+    // Loud last taps past a partition boundary leave transform roundoff unless
+    // the tail is cut where the response ends.
+    let mut taps = vec![0.0f32; 258];
+    taps[0] = 0.5;
+    taps[256] = 1.0;
+    taps[257] = 0.5;
+    let response = Audio::new(vec![taps.clone()], RATE).unwrap();
+    // A click, silence long enough for the partition work to stop, a click
+    // again, and noise; each must match the direct convolution.
+    let mut x = vec![0.0f32; 4000];
+    x[0] = 1.0;
+    x[2000] = -1.0;
+    x[3000..3500].copy_from_slice(&noise(500, 6));
+    for block in [1, 64, 512] {
+        let out = render(&response, 1.0, std::slice::from_ref(&x), 1000, block);
+        let expected = direct(&x, &taps, out.len());
+        assert!(max_error(&out, &expected) < 1e-6, "block {block}");
+        for range in [258..2000, 2258..3000, 3757..5000] {
+            assert!(out[range.clone()].iter().all(|&s| s == 0.0), "{range:?}");
+        }
+    }
+}
+
+#[test]
+fn input_resuming_just_after_a_tail_matches_direct_convolution() {
+    // Several partitions; the second click lands at every phase around the
+    // points where the tail and then the stored block spectra fall silent.
+    let taps = room(1000, 17);
+    let response = Audio::new(vec![taps.clone()], RATE).unwrap();
+    for gap in (1000..1000 + 3 * 256 + 64).step_by(37) {
+        let mut x = vec![0.0f32; gap + 1];
+        x[0] = 1.0;
+        x[gap] = 1.0;
+        let out = render(&response, 1.0, std::slice::from_ref(&x), 1100, 512);
+        let error = max_error(&out, &direct(&x, &taps, out.len()));
+        assert!(error < 1e-6, "gap {gap}: {error}");
+    }
+}
+
+#[test]
+fn a_side_scoped_convolution_leaves_the_mid_untouched() {
+    let mut left = room(400, 31);
+    left.resize(900, 0.0);
+    let right = room(900, 32);
+    let x = [noise(3000, 41), noise(3000, 42)];
+    let (mut m, mut h) = mixer(2);
+    let id = h
+        .add_impulse(&Audio::new(vec![left, right.clone()], RATE).unwrap())
+        .unwrap();
+    h.set_effects(
+        BusId::MASTER,
+        &[
+            Effect::MidSide(MidSide::Encode),
+            Effect::Channels(Channels::Side),
+            convolution(id, 1.0, 0.0),
+            Effect::Channels(Channels::All),
+            Effect::MidSide(MidSide::Decode),
+        ],
+    )
+    .unwrap();
+    h.play(Audio::new(x.to_vec(), RATE).unwrap(), &Play::default())
+        .unwrap();
+    let mut out = vec![0.0f32; 8000];
+    m.render(&mut out);
+    // The side (second channel) is convolved with the second response channel.
+    let mid: Vec<f64> = (0..4000)
+        .map(|n| {
+            (x[0].get(n).map_or(0.0, |&v| v as f64) + x[1].get(n).map_or(0.0, |&v| v as f64)) * 0.5
+        })
+        .collect();
+    let side: Vec<f32> = (0..3000)
+        .map(|n| ((x[0][n] as f64 - x[1][n] as f64) * 0.5) as f32)
+        .collect();
+    let wet = direct(&side, &right, 4000);
+    let left_expected: Vec<f64> = (0..4000).map(|n| mid[n] + wet[n]).collect();
+    let right_expected: Vec<f64> = (0..4000).map(|n| mid[n] - wet[n]).collect();
+    for (c, expected) in [(0, left_expected), (1, right_expected)] {
+        let error = max_error(&channel(&out, c, 2), &expected);
+        assert!(error < 1e-5, "channel {c}: {error}");
     }
 }
 
@@ -248,8 +332,24 @@ fn mix_and_gain_ramp_with_set_effect() {
     };
     let whole = run(7200);
     assert_eq!(whole, run(100));
-    // Dry before the ramp, wet at -6 dB after it.
+    // Dry before the ramp, wet at -6 dB after it, and the linear blend with the
+    // gain moving linearly in dB during it (within one frame of timing).
     assert_eq!(&whole[..2400], &x[..2400]);
+    let wet_during = direct(&x, &taps, 4800);
+    for n in (2600..4800).step_by(200) {
+        let f = (n - 2400) as f64 / 2400.0;
+        let blend = |f: f64| {
+            let gain = 10f64.powf(-6.0 * f / 20.0);
+            x[n] as f64 * (1.0 - f) + wet_during[n] * gain * f
+        };
+        let (low, high) = (blend(f - 1.0 / 2400.0), blend(f + 1.0 / 2400.0));
+        let (low, high) = (low.min(high) - 1e-5, low.max(high) + 1e-5);
+        let got = whole[n] as f64;
+        assert!(
+            (low..=high).contains(&got),
+            "frame {n}: {got} not in {low}..{high}"
+        );
+    }
     let wet = direct(&x, &taps, 9600);
     let gain = 10f64.powf(-6.0 / 20.0);
     let after: Vec<f64> = wet[4800..].iter().map(|w| w * gain).collect();
