@@ -173,5 +173,9 @@ name = "gate"
 required-features = ["mixer", "synth"]
 
 [[example]]
+name = "envelope_stages"
+required-features = ["synth"]
+
+[[example]]
 name = "routing_ramps"
 required-features = ["mixer"]

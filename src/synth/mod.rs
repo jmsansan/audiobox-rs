@@ -62,6 +62,8 @@
 //! | `duty-step` | Milliseconds between duty-sweep steps; the last duty holds | `16` |
 //! | `noise` | `long` (hiss) or `short` (metallic) | `long` |
 //! | `adsr` | `attack,decay,sustain,release`: milliseconds, milliseconds, percent, milliseconds | `0,0,100,0` |
+//! | `env` | Up to 8 `ms:level` stages (≤ 60000 ms, level percent); see [Multi-stage envelopes](#multi-stage-envelopes) | none |
+//! | `release` | Release milliseconds alone, as the last `adsr` value | `0` |
 //! | `volume` | 0..=15 | `15` |
 //! | `slide` | Pitch slide from each note's start, in cents per second (signed) | `0` |
 //! | `vibrato` | `depth,period[,delay]`: cents (≤ 1200), milliseconds, milliseconds | none |
@@ -82,6 +84,36 @@
 //! kick/tom/snare use triangle tones and clocked 15-bit noise; electronic tones use
 //! sines and filtered noise, with a six-oscillator metal bank for hats/cymbals.
 //! These are synthetic characters, not emulations of a particular console.
+//!
+//! ## Multi-stage envelopes
+//!
+//! `env=ms:level,...` replaces the attack, decay and sustain of `adsr` with up to
+//! eight linear stages (#73). Each note starts the first stage from the level its
+//! voice is at (silence for a fresh voice, so a retrigger does not click) and moves
+//! to each stage's level over its milliseconds; a stage of 0 ms jumps. The last
+//! stage's level holds while the note is held: end at 0 for a one-shot. Note-off in
+//! any stage releases linearly from the level reached over the release, set by
+//! `release=ms` or the last `adsr` value; the other `adsr` values must keep their
+//! defaults. A legato note continues the stages, like the ADSR.
+//!
+//! ```text
+//! instrument swell wave=saw env=200:0,30:100,80:60,400:30 release=300
+//! ```
+//!
+//! This holds silence for 200 ms (a delayed attack), rises to full level in 30 ms,
+//! decays to 60% in 80 ms and to 30% in 400 ms, holds 30% and releases in 300 ms.
+//! With `env=10:100,20:50 release=30` the stages render what `adsr=10,20,50,30`
+//! does. Stages are fixed when the score is prepared, stored inline
+//! ([`EnvelopeStages`], at most [`MAX_ENVELOPE_STAGES`]) and render without
+//! allocation, identically in any chunking.
+//!
+//! | Capability | Stages |
+//! | --- | --- |
+//! | Amplitude of waveform, noise, synthwave and tracker voices | yes |
+//! | Linear segments, 0..=60000 ms, 0..=100% | yes |
+//! | Curved segments, loop points, sustain before the last stage | no |
+//! | Filter envelope (`filter-adsr`), drums, FM, plucked strings | no: their own envelopes |
+//! | Changing the stages of a playing score | no: prepare another score |
 //!
 //! ## Tracker instruments (opt-in)
 //!
@@ -448,8 +480,9 @@ pub use synthwave::{FilterMode, Lfo, LfoRate, Synthwave, VoiceFilter};
 pub use parse::ParseError;
 pub use render::{RenderOptions, Synth};
 pub use score::{
-    Arpeggio, Channel, ChannelWriter, DutySweep, Envelope, Instrument, Length, MAX_CHANNELS,
-    MAX_NESTING, Note, Pitch, Score, ScoreLimits, Vibrato,
+    Arpeggio, Channel, ChannelWriter, DutySweep, Envelope, EnvelopeStage, EnvelopeStages,
+    Instrument, Length, MAX_CHANNELS, MAX_ENVELOPE_STAGES, MAX_NESTING, Note, Pitch, Score,
+    ScoreLimits, Vibrato,
 };
 pub use wave::{Aliasing, Duty, Lfsr, NoiseMode, Oscillator, Waveform};
 

@@ -517,6 +517,23 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                     release_ms: to_u32(v[3])?,
                 };
             }
+            "env" => {
+                let stage = |item: &str| -> Option<super::EnvelopeStage> {
+                    let (ms, level) = item.trim().split_once(':')?;
+                    Some(super::EnvelopeStage {
+                        ms: ms.trim().parse().ok()?,
+                        level: level.trim().parse().ok()?,
+                    })
+                };
+                let stages = value
+                    .split(',')
+                    .map(stage)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| value_pos.syntax("env needs comma-separated ms:level stages"))?;
+                instrument.stages =
+                    Some(super::EnvelopeStages::new(&stages).map_err(|e| value_pos.wrap(e))?);
+            }
+            "release" => instrument.envelope.release_ms = to_u32(numbers(1..=1)?[0])?,
             "volume" => {
                 instrument.volume =
                     ranged(value_pos, to_u32(numbers(1..=1)?[0])?, 0..=15, "Volume")? as u8;
