@@ -148,8 +148,11 @@ impl Svf {
         let v3 = x - self.ic2;
         let v1 = c.a1 * self.ic1 + c.a2 * v3;
         let v2 = self.ic2 + c.a2 * self.ic1 + c.a3 * v3;
-        self.ic1 = 2.0 * v1 - self.ic1;
-        self.ic2 = 2.0 * v2 - self.ic2;
+        // States below -480 dB are flushed, so a silent bus never decays into
+        // subnormal numbers.
+        let flush = |v: f64| if v.abs() < 1e-24 { 0.0 } else { v };
+        self.ic1 = flush(2.0 * v1 - self.ic1);
+        self.ic2 = flush(2.0 * v2 - self.ic2);
         (v2, v1, x - K * v1 - v2)
     }
     /// The second-order all-pass that a Linkwitz-Riley pair sums to.

@@ -307,7 +307,7 @@ fn a_channel_stage_limits_effects_to_mid_or_side() {
 fn chunked_and_ramped_processing_matches_one_block() {
     let frames = 6000;
     let input = [noise(frames, 3), noise(frames, 4)];
-    let scene = |block: usize| {
+    let scene = |block: usize, edits: bool| {
         let (mut m, mut h) = mixer(2);
         let squeeze = Band {
             threshold_db: -24.0,
@@ -345,32 +345,39 @@ fn chunked_and_ramped_processing_matches_one_block() {
             }; 4],
             ..bands
         };
-        h.at(1000)
-            .set_effect(
-                BusId::MASTER,
-                0,
-                Effect::Multiband(moved),
-                Fade::new(0.05, FadeCurve::EqualPower),
-            )
-            .unwrap();
-        h.at(2000)
-            .set_effect(
-                BusId::MASTER,
-                6,
-                Effect::Width { width: 2.5 },
-                Fade::new(0.02, FadeCurve::Linear),
-            )
-            .unwrap();
+        if edits {
+            h.at(1000)
+                .set_effect(
+                    BusId::MASTER,
+                    0,
+                    Effect::Multiband(moved),
+                    Fade::new(0.05, FadeCurve::EqualPower),
+                )
+                .unwrap();
+            h.at(2000)
+                .set_effect(
+                    BusId::MASTER,
+                    6,
+                    Effect::Width { width: 2.5 },
+                    Fade::new(0.02, FadeCurve::Linear),
+                )
+                .unwrap();
+        }
         let mut out = vec![0.0f32; frames * 2];
         for chunk in out.chunks_mut(block * 2) {
             m.render(chunk);
         }
         out
     };
-    let whole = scene(frames);
+    let whole = scene(frames, true);
     assert!(whole.iter().any(|s| s.abs() > 1e-3));
+    // The edits take effect from frame 1000, and only then.
+    let still = scene(frames, false);
+    assert_eq!(whole[..2000], still[..2000]);
+    assert_ne!(whole[2000..4000], still[2000..4000]);
+    assert_ne!(whole[4000..], still[4000..]);
     for block in [37, 256] {
-        let chunked = scene(block);
+        let chunked = scene(block, true);
         let bits = |s: &[f32]| s.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&chunked), bits(&whole), "blocks of {block}");
     }
@@ -475,4 +482,142 @@ fn structural_parameter_edits_are_rejected_when_they_apply() {
             .any(|e| matches!(e, MixerEvent::EffectsRejected(..))),
         "{events:?}"
     );
+}
+
+#[test]
+fn band_gains_attack_and_release_with_their_time_constants() {
+    // A DC step into the low band of a 4 kHz split: 0.5 for 200 ms, then 0.05.
+    let step = 48 * 200;
+    let mut input = vec![0.5f32; step];
+    input.extend(std::iter::repeat_n(0.05f32, step));
+    let band = Band {
+        threshold_db: -20.0,
+        ratio: 100.0,
+        attack_ms: 10.0,
+        release_ms: 50.0,
+        gain_db: 0.0,
+    };
+    let effect = multiband(
+        2,
+        [4000.0, 0.0, 0.0],
+        [band, Band::default(), Band::default(), Band::default()],
+    );
+    let out = render(&[effect], &[input], 256);
+    let threshold = 10f64.powf(-1.0);
+    let target = (threshold / 0.5).powf(1.0 - 1.0 / 100.0);
+    // Two attack time constants after the step, the gain is e^-2 of the way from
+    // unity to its target.
+    let attack = target + (1.0 - target) * (-2.0f64).exp();
+    let got = out[48 * 20] as f64 / 0.5;
+    assert!((got - attack).abs() < 0.02 * attack, "{got} vs {attack}");
+    // Settled, then one release time constant after the drop below the threshold.
+    let settled = out[step - 1] as f64 / 0.5;
+    assert!((settled - target).abs() < 1e-3, "{settled} vs {target}");
+    let release = 1.0 - (1.0 - target) * (-1.0f64).exp();
+    let got = out[step + 48 * 50] as f64 / 0.05;
+    assert!((got - release).abs() < 0.02 * release, "{got} vs {release}");
+}
+
+#[test]
+fn a_channel_scope_limits_an_external_key_too() {
+    // The program bus carries a quiet mid; the key bus a loud right channel only.
+    let (mut m, mut h) = Mixer::new(MixerConfig {
+        sample_rate: RATE,
+        channels: 2,
+        limiter: None,
+        buses: vec!["program".into(), "key".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let (program, key) = (h.bus("program").unwrap(), h.bus("key").unwrap());
+    let frames = RATE as usize / 2;
+    let tone = sine(1000.0, 0.05, frames);
+    let keyed = |sidechain_scope: Channels| {
+        [
+            Effect::MidSide(MidSide::Encode),
+            Effect::Channels(sidechain_scope),
+            Effect::Compressor(Compressor {
+                threshold_db: -30.0,
+                ratio: 20.0,
+                attack_ms: 0.0,
+                sidechain: Some(key),
+                ..Default::default()
+            }),
+        ]
+    };
+    h.set_effects(program, &keyed(Channels::Mid)).unwrap();
+    let play = |h: &mut MixerHandle, data: Vec<Vec<f32>>, bus| {
+        let audio = Audio::new(data, RATE).unwrap();
+        h.play(
+            audio,
+            &Play {
+                bus,
+                ..Play::default()
+            },
+        )
+        .unwrap();
+    };
+    play(&mut h, vec![tone.clone(), tone.clone()], program);
+    play(
+        &mut h,
+        vec![vec![0.0; frames], sine(200.0, 0.9, frames)],
+        key,
+    );
+    let capture = |m: &mut Mixer| {
+        let mut out = vec![0.0f32; frames * 2];
+        let mut stem = vec![0.0f32; frames * 2];
+        let mut taps = [Tap {
+            bus: program,
+            point: TapPoint::PreFader,
+            out: &mut stem,
+        }];
+        m.render_with_taps(&mut out, &mut taps).unwrap();
+        stem
+    };
+    // Scoped to the mid, the compressor hears the key's silent left channel.
+    let mid = channel(&capture(&mut m), 0);
+    assert!((db(amplitude(&mid, 1000.0)) - db(0.05)).abs() < 0.01);
+    // Scoped to the side, it hears the loud right channel; the side is silent, so
+    // the reduction shows on a second run with a side signal.
+    let (mut m, mut h) = Mixer::new(MixerConfig {
+        sample_rate: RATE,
+        channels: 2,
+        limiter: None,
+        buses: vec!["program".into(), "key".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    h.set_effects(program, &keyed(Channels::Side)).unwrap();
+    let silent = vec![0.0; frames];
+    play(
+        &mut h,
+        vec![tone.clone(), tone.iter().map(|s| -s).collect()],
+        program,
+    );
+    play(&mut h, vec![silent, sine(200.0, 0.9, frames)], key);
+    let side = channel(&capture(&mut m), 1);
+    assert!(db(amplitude(&side, 1000.0)) < db(0.05) - 10.0);
+}
+
+#[test]
+fn width_is_refused_inside_a_mid_side_section() {
+    let (_m, mut h) = mixer(2);
+    let inside = [
+        Effect::MidSide(MidSide::Encode),
+        Effect::Width { width: 0.0 },
+        Effect::MidSide(MidSide::Decode),
+    ];
+    let error = h.set_effects(BusId::MASTER, &inside).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    // Before an encode or after a decode it is accepted.
+    h.set_effects(
+        BusId::MASTER,
+        &[
+            Effect::Width { width: 2.0 },
+            Effect::MidSide(MidSide::Encode),
+            Effect::MidSide(MidSide::Decode),
+            Effect::Width { width: 0.5 },
+        ],
+    )
+    .unwrap();
 }

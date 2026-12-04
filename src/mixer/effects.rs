@@ -519,6 +519,20 @@ impl Chain {
                 "Mid/side, channel and width stages need a stereo mixer",
             ));
         }
+        // Width works on left and right: refuse it inside an encoded section.
+        // Mid/side modes cannot change later, so this holds for the chain's life.
+        let mut encoded = false;
+        for s in &settings {
+            match s.kind {
+                14 => encoded = s.capacity == 0.0,
+                16 if encoded => {
+                    return Err(Error::invalid(
+                        "Width needs left/right input, outside a mid/side section",
+                    ));
+                }
+                _ => {}
+            }
+        }
         let nodes = settings
             .into_iter()
             .map(|s| {
@@ -629,12 +643,17 @@ impl Node {
             let at = clock + i as u64;
             let p: [f64; SHORT] = std::array::from_fn(|l| self.ramps[l].value(at));
             // Linked peak of the key frame, or of this effect's input.
+            // A channel scope also limits an external key to the selected channel.
             let peak = |key: Option<&[f32]>, x: &[f64; 8]| {
                 if let Some(key) = key {
-                    key[i * ch..i * ch + ch]
-                        .iter()
-                        .map(|&v| finite(v as f64).abs())
-                        .fold(0.0, f64::max)
+                    let frame = &key[i * ch..i * ch + ch];
+                    match other {
+                        Some(o) => finite(frame[1 - o] as f64).abs(),
+                        None => frame
+                            .iter()
+                            .map(|&v| finite(v as f64).abs())
+                            .fold(0.0, f64::max),
+                    }
                 } else {
                     x[..ch].iter().map(|v| v.abs()).fold(0.0, f64::max)
                 }

@@ -37,6 +37,9 @@ channel hat=@hat l8 [r c r c r c r c]12",
     score.render_stereo(rate)
 }
 
+/// A scheduled `set_effect`: slot, effect, start second, fade seconds.
+type Move = (usize, Effect, f64, f64);
+
 fn multiband(bands: u8) -> Multiband {
     let neutral = Band::default();
     let low = Band {
@@ -85,7 +88,7 @@ fn mono_bass() -> [Effect; 5] {
 fn render(
     input: &Audio,
     effects: &[Effect],
-    moves: &[(usize, Effect, f64, f64)],
+    moves: &[Move],
     frames: usize,
 ) -> Result<(Audio, f64)> {
     let rate = input.sample_rate();
@@ -134,7 +137,7 @@ fn main() -> Result<()> {
     let input = music(rate)?;
     let frames = input.frames();
     let width = |width| Effect::Width { width };
-    let fixtures: [(&str, Vec<Effect>, Vec<(usize, Effect, f64, f64)>); 4] = [
+    let fixtures: [(&str, Vec<Effect>, Vec<Move>); 4] = [
         ("flat", vec![], vec![]),
         ("multiband", vec![Effect::Multiband(multiband(3))], vec![]),
         ("mono-bass", mono_bass().to_vec(), vec![]),
@@ -153,7 +156,7 @@ fn main() -> Result<()> {
     }
     // Cost: the best of three runs over 4 s of the loop, so other load counts less.
     let span = (4 * rate as usize).min(frames);
-    let best = |effects: &[Effect], moves: &[(usize, Effect, f64, f64)]| -> Result<f64> {
+    let best = |effects: &[Effect], moves: &[Move]| -> Result<f64> {
         let mut best = f64::MAX;
         for _ in 0..3 {
             best = best.min(render(&input, effects, moves, span)?.1);
@@ -165,10 +168,19 @@ fn main() -> Result<()> {
     let _ = writeln!(report, "none,{none:.5},{none:.5}");
     for bands in [2u8, 3, 4] {
         let start = Effect::Multiband(multiband(bands));
+        // Every lane moves: crossovers and all five settings of every band.
         let mut moved = multiband(bands);
-        for (hz, band) in moved.crossovers_hz.iter_mut().zip(&mut moved.band) {
+        for hz in &mut moved.crossovers_hz {
             *hz *= 1.5;
-            band.gain_db = -3.0;
+        }
+        for band in &mut moved.band {
+            *band = Band {
+                threshold_db: band.threshold_db - 6.0,
+                ratio: band.ratio + 2.0,
+                attack_ms: band.attack_ms + 5.0,
+                release_ms: band.release_ms + 50.0,
+                gain_db: band.gain_db - 3.0,
+            };
         }
         let ramp = [(0, Effect::Multiband(moved), 0.0, 4.0)];
         let (fixed, ramping) = (best(&[start], &[])?, best(&[start], &ramp)?);

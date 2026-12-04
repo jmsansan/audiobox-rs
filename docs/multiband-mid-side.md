@@ -28,18 +28,25 @@ let master = Effect::Multiband(Multiband {
 sections per side. The low part of each split becomes a band and the high part
 is split again. Each lower band then passes the second-order all-pass of every
 split above it (the response a Linkwitz-Riley pair sums to), so all bands share
-one phase response and **sum to a flat magnitude**. With every band neutral the
-output is the input through that all-pass cascade: flat within 0.01 dB at every
-frequency (tested from 30 Hz to 16 kHz for two, three and four bands), with its
-phase turning around each crossover. It is not sample-identical to the input,
-which is the documented cost of minimum-phase crossovers. Linear-phase
+one phase response and **sum to a flat magnitude**. With every band neutral and
+the crossovers fixed, the output is the input through that all-pass cascade:
+flat within 0.01 dB at every frequency (tested from 30 Hz to 16 kHz for two,
+three and four bands), with its phase turning around each crossover. It is not
+sample-identical to the input, which is the documented cost of minimum-phase
+crossovers. While a crossover ramps, the filters are time-varying and the
+guarantee does not hold: a fast sweep across decades can briefly raise the
+output (a 1 kHz to 20 Hz jump right after an impulse adds about 12 dB of energy,
+a 1 ms ramp about 2 dB), so move crossovers slowly or only between passages.
+Filter states below -480 dB are flushed to zero, so silence never decays into
+subnormal numbers. Linear-phase
 crossovers, which would need look-ahead latency, are not provided.
 
 **Bands.** Each band runs the `Compressor` law on its own signal: the detector
 is the band's linked peak (the louder channel), and above `threshold_db`
 `1 - 1/ratio` of the excess is removed, smoothed by exponential attack and
 release time constants (63.2% after one). One gain applies to every channel of
-the band, followed by `gain_db`. Ratio 1 never compresses.
+the band, followed by `gain_db`. Ratio 1 never compresses; a band switched to
+ratio 1 while reducing returns to unity over its release time, without a jump.
 
 **Ranges.** 2 to `MAX_BANDS` (4) bands. The `bands - 1` crossovers must be
 strictly ascending, from `MIN_CROSSOVER_HZ` (20 Hz) to 0.45 × the sample rate;
@@ -83,10 +90,14 @@ let chain = [
   until the next `Channels` stage or the end of the chain; `Channels::All`
   restores both. After an encode they select mid and side, otherwise left and
   right. The other channel passes unchanged, and compressor, gate and multiband
-  detectors hear only the selected channel. Mid/side stages and width ignore the
-  scope. Any supported effect can be scoped this way.
+  detectors hear only the selected channel; an external sidechain key is read
+  from its selected channel too. Mid/side stages and width ignore the scope. Any
+  supported effect can be scoped this way.
 - `Width { width }` scales the side by `width` (0..=4) and keeps the mid: 0 is
-  mono, 1 unchanged, 2 doubles the side. It ramps with `set_effect`.
+  mono, 1 unchanged, 2 doubles the side. It ramps with `set_effect`. It works on
+  left/right input: a chain that places it between an encode and a decode is
+  refused with `InvalidArgument` (to change the side's level there, scope a
+  gain-changing effect to the side instead).
 
 These stages need a stereo mixer (`InvalidArgument` otherwise) and keep no state.
 `MidSide` and `Channels` do not ramp; a `set_effect` changing their mode is
@@ -96,8 +107,9 @@ side to its destination.
 ## Cost
 
 Each slot can now hold up to 32 automatable lanes (a four-band compressor uses
-23); other effects still evaluate their 8 lanes per frame, so their cost is
-unchanged. `examples/multiband_mid_side.rs` renders listening fixtures (`flat`,
+23). Other effects evaluate the same 8 lanes per frame as before, so their
+per-frame work is unchanged; the wider slot adds memory to each installed
+effect and to each queued `set_effect` command, not computation. `examples/multiband_mid_side.rs` renders listening fixtures (`flat`,
 `multiband`, `mono-bass`, `width`) and measures the render cost of a stereo
 48 kHz loop in 512-frame blocks. On the development machine (Ryzen 7 1700X,
 2026-12-04), as seconds of rendering per second of audio:
@@ -105,13 +117,15 @@ unchanged. `examples/multiband_mid_side.rs` renders listening fixtures (`flat`,
 | Chain | Static | Ramping |
 | --- | --- | --- |
 | None | 0.0009 | 0.0009 |
-| Multiband, 2 bands | 0.015 | 0.025 |
-| Multiband, 3 bands | 0.012 | 0.031 |
-| Multiband, 4 bands | 0.014 | 0.037 |
-| Mid/side bass chain | 0.006 | - |
+| Multiband, 2 bands | 0.014 | 0.042 |
+| Multiband, 3 bands | 0.011 | 0.050 |
+| Multiband, 4 bands | 0.013 | 0.063 |
+| Mid/side bass chain | 0.005 | - |
 
-A multiband compressor costs about 1.5% of a core while its settings hold and up
-to about 4% while every lane ramps (coefficients are recomputed per sample then).
+"Ramping" moves every lane at once: all crossovers and the threshold, ratio,
+attack, release and gain of every band, over 4 s. A multiband compressor costs
+about 1.5% of a core while its settings hold and up to about 6% while all of
+them ramp (coefficients and conversions are recomputed per sample then).
 Rendering allocates nothing; the state is prepared when the chain is installed.
 
 ## Tests
@@ -122,4 +136,7 @@ gain reduction against the compressor design on a two-tone signal (the quiet
 band untouched), mid/side round trips and encoding values, width against its
 formula, side-only filtering with the mid untouched, a mid-scoped compressor
 deaf to a loud side, block-size invariance with crossover, band and width
-ramps, validation, refused structural edits and allocation-free rendering.
+ramps (and that the ramps take effect from their frame), attack and release
+time constants on a DC step, a scoped external key, width refused inside an
+encoded section, validation, refused structural edits and allocation-free
+rendering.
