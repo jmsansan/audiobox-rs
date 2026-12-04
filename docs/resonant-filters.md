@@ -62,7 +62,9 @@ a nonlinear fade curve can cross a bound between valid endpoints.
   right at every frequency, so changes faster than the filter's own response
   still release some stored energy, as an analog filter whose capacitors keep
   their charge would. The reference below is the largest steady gain at the tone
-  along the parameter path, at least unity. A settled tone through cutoff, `q`
+  sampled at 201 evenly spaced points of the linearly interpolated parameter path
+  (for an instant jump too), at least unity; the true maximum between samples can
+  be slightly higher (1.057 against a sampled 1.046 in the 50 ms case). A settled tone through cutoff, `q`
   and combined ramps and jumps, every mode and slope, tones from 10 Hz to
   21.6 kHz, at 48 kHz with linear ramps (`ramp_grid_report`, ignored by
   default), peaks at worst at:

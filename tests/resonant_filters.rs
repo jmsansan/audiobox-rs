@@ -438,6 +438,14 @@ fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
         Case {
             mode: HighPass,
             slope: Db24,
+            from: (980.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 1000.0,
+            ramp: 20,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
             from: (1000.0, 0.5),
             to: (10.0, 0.5),
             tone: 1000.0,

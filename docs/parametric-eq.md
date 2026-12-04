@@ -89,13 +89,14 @@ endpoints. A band at 0 dB passes its input unchanged, bit for bit.
   into the plateau (30 Hz for a 500 Hz low shelf, 20 kHz for a 4 kHz high shelf)
   and at 0 dB on the other side within 0.05 dB (10 kHz and 100 Hz);
 - static bands against `Audio::filter` on noise at 44.1 and 48 kHz, at 250 Hz
-  (`q` 0.7071, +6 dB), 3 kHz (`q` 5, -15 dB) and 12 kHz (`q` 0.4, +18 dB): every
+  (`q` 0.7071, +6 dB), 3 kHz (`q` 5 for a bell, 1 for a shelf, -15 dB) and 12 kHz (`q` 0.4, +18 dB): every
   sample within 1e-5. The two are different computations of the same response, so
   extreme settings differ more: the review measured about 4.5e-5 on a 0.1 sine
   through a +24 dB bell at `q` 18 and 10 Hz at 192 kHz;
 - a settled tone through gain, `q` and combined frequency ramps and jumps, among
   them the review's scenarios, against a reference: the larger of the steady gain
-  at the tone along the parameter path and the plateau or peak of the larger gain
+  at the tone sampled at 201 evenly spaced points of the linearly interpolated
+  parameter path (for an instant jump too) and the plateau or peak of the larger gain
   setting. `ramp_grid_report` (ignored by default) runs about 4,000 such cases,
   every shape with tones from 9.5 Hz to 21 kHz, at 48 kHz with linear ramps.
   The worst, all for a `q` 1 high shelf sweeping from 4 kHz at 0 dB to 10 Hz at
