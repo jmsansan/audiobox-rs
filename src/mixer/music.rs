@@ -29,8 +29,10 @@
 //! infer tempo from audio or follow per-voice rate/pitch changes. A shared bus pause
 //! freezes all its stems together but does not stop the beat grid. Limiter lookahead
 //! delays the audible result by [`MixerHandle::latency`] frames. Submit ahead of the
-//! desired boundary: a command delayed by a full pending queue is quantized when it
-//! is finally received. Operations at the same boundary follow submission order.
+//! desired boundary: a request is quantized when the next render receives it. When
+//! `MixerConfig::queue` commands are already in flight, submission fails with
+//! `LimitExceeded` instead of waiting. Operations at the same boundary follow
+//! submission order.
 //!
 //! ```
 //! use audiobox::music::{Music, TimeSignature, Timing, Track, Transport};

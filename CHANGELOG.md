@@ -4,10 +4,27 @@
 
 ### Changed
 
+- `MixerConfig::queue` now bounds every accepted command until it applies or is
+  refused, future `at` commands included, so a command is never accepted and then
+  left unreceived for a render (which made its start depend on the block size).
+  Beyond the bound a command returns `LimitExceeded`; a music request is then
+  refused at submission rather than quantized late. Commands due on the same
+  frame apply in submission order also when `now()` and a passed `at()` frame
+  meet. The equal-power fade curve no longer passes its endpoints by a rounding
+  error on hour-long fades.
+
 - `synth::RenderOptions` has a new public field, `periodic_loops`; struct literals
   need it, or `..RenderOptions::default()`.
 
 ### Added
+
+- Continuous bus pan and send gain (#119): `MixerHandle::set_bus_pan` and
+  `set_send_gain` (and their `Commands` forms for `handle.at(frame)`) ramp a named
+  bus's pan and an existing send's gain with the bus-gain fade curves, inside the
+  active routing graph: no graph rebuild, insert history, taps and mute/solo kept.
+  A command that finds no such bus or send when it applies reports the new
+  `MixerEvent::RoutingControlRejected`. `docs/bus-routing.md` documents the
+  timing, ordering and rejection rules.
 
 - Periodic loop laps (#136): with `RenderOptions::periodic_loops`, the synth saves
   the whole state of every voice on the first return to the loop point and restores

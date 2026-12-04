@@ -166,7 +166,7 @@ pub use spatial::{
 };
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub use limiter::MasterLimiter;
 use queue::{Consumer, Producer, PushError};
@@ -570,7 +570,10 @@ pub struct MixerConfig {
     pub max_voices: usize,
     /// Named buses besides the master, such as `music` and `effects`.
     pub buses: Vec<String>,
-    /// Commands that can wait for the mixer, 1..=65536. Default 1024.
+    /// Commands that can wait for the mixer, 1..=65536. Default 1024. The bound
+    /// covers every accepted command until it applies, future ones included, so
+    /// the next render always receives all of them; beyond it a command returns
+    /// `LimitExceeded`.
     pub queue: usize,
     /// Seed of the generator that draws each voice's [`Variation`]. Default 0.
     pub seed: u64,
@@ -622,6 +625,9 @@ pub enum MixerEvent {
     RoutingApplied(RoutingId, u64),
     /// A graph conflicted with actual sidechain dependencies; prior state survives.
     RoutingRejected(RoutingId, ErrorCode),
+    /// A bus pan or send gain command found no such bus or send in the routing
+    /// graph when it applied; nothing changed.
+    RoutingControlRejected(BusId, ErrorCode),
     /// A whole music operation took effect at this output frame; a fade may continue.
     #[cfg(feature = "music")]
     MusicApplied(music::MusicId, u64),
@@ -650,6 +656,8 @@ enum Action {
     PauseBus(usize, u64, FadeCurve),
     ResumeBus(usize, u64, FadeCurve),
     BusGain(usize, f64, u64, FadeCurve),
+    BusPan(usize, f64, u64, FadeCurve),
+    SendGain(usize, usize, f64, u64, FadeCurve),
     StopAll(u64, FadeCurve),
 }
 struct Command {
@@ -704,6 +712,8 @@ pub struct Mixer {
     max_gap: u64,
     limiter: Option<limiter::Limiter>,
     limiter_gain: Arc<AtomicU32>,
+    /// Commands accepted by the handle and not yet applied or refused.
+    outstanding: Arc<AtomicUsize>,
 }
 
 /// The game's half of the mixer: starts, changes and stops voices.
@@ -730,6 +740,10 @@ pub struct MixerHandle {
     latency: u64,
     limited: bool,
     limiter_gain: Arc<AtomicU32>,
+    /// Commands in flight, bounded by `queue` so the mixer always has room to
+    /// receive every one of them at its next render.
+    outstanding: Arc<AtomicUsize>,
+    queue: usize,
 }
 
 /// SplitMix64: a small, fixed generator, so variations are the same on every platform.
@@ -805,6 +819,7 @@ impl Mixer {
         };
         let slots = voice_limit + TAILS;
         let (command_tx, command_rx) = queue::queue(queue);
+        let outstanding = Arc::new(AtomicUsize::new(0));
         // Per render, at most `slots + queue` voices end or are refused, and as many
         // are stolen, so the way back holds every event and voice of a render.
         #[cfg(not(feature = "music"))]
@@ -858,6 +873,7 @@ impl Mixer {
             max_gap: (MAX_GAP * sample_rate as f64).round() as u64,
             limiter,
             limiter_gain: limiter_gain.clone(),
+            outstanding: outstanding.clone(),
         };
         let handle = MixerHandle {
             peaks: Vec::with_capacity(virtual_voices.map_or(0, |v| v.capacity)),
@@ -881,6 +897,8 @@ impl Mixer {
             latency,
             limited: has_limiter,
             limiter_gain,
+            outstanding,
+            queue,
         };
         Ok((mixer, handle))
     }
@@ -959,16 +977,22 @@ impl Mixer {
     }
 
     fn receive(&mut self) {
-        // Refused music commands do not enter pending. They still consume this
-        // render's receive budget, even if a producer keeps refilling the queue.
+        // The handle keeps at most `queue` commands in flight, ingress and pending
+        // together, so every accepted command is received at the first render after
+        // it, whatever the block size. Refused music commands do not enter pending.
         let available = self.pending.capacity() - self.pending.len();
         for _ in 0..available {
             match self.commands.pop() {
                 Some(command) => {
                     #[cfg(feature = "music")]
                     let Some(command) = self.quantize_music(command) else {
+                        self.outstanding.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     };
+                    // A command due now or in the past applies at this render's
+                    // start, so commands due together apply in submission order.
+                    let mut command = command;
+                    command.frame = Some(command.frame.map_or(self.frame, |f| f.max(self.frame)));
                     self.pending.push(command);
                 }
                 None => break,
@@ -990,6 +1014,7 @@ impl Mixer {
                 return;
             };
             let command = self.pending.swap_remove(index);
+            self.outstanding.fetch_sub(1, Ordering::AcqRel);
             self.apply(frame, command.action);
         }
     }
@@ -1009,7 +1034,10 @@ impl Mixer {
     }
 
     fn apply(&mut self, frame: u64, action: Action) {
-        if let Some(scheduler) = &mut self.virtualization {
+        // Bus pan and send gain are not part of voice scoring: they never ask the
+        // virtual voice scheduler to reselect.
+        let control = matches!(action, Action::BusPan(..) | Action::SendGain(..));
+        if let Some(scheduler) = self.virtualization.as_mut().filter(|_| !control) {
             scheduler.dirty = true;
         }
         match action {
@@ -1114,6 +1142,10 @@ impl Mixer {
             }
             Action::BusGain(bus, gain, len, curve) => {
                 self.buses[bus].gain.retarget(frame, gain, len, curve);
+            }
+            Action::BusPan(bus, pan, len, curve) => self.apply_bus_pan(frame, bus, pan, len, curve),
+            Action::SendGain(bus, destination, gain, len, curve) => {
+                self.apply_send_gain(frame, (bus, destination), gain, len, curve);
             }
             Action::StopAll(len, curve) => {
                 for slot in 0..self.voices.len() {
@@ -1536,7 +1568,9 @@ impl MixerHandle {
     pub fn resume_bus(&mut self, bus: BusId, fade: Fade) -> Result<()> {
         self.now().resume_bus(bus, fade)
     }
-    /// Commands that apply at the start of the next render.
+    /// Commands that apply at the start of the next render. Commands due at the
+    /// same frame, including `at` frames that have passed, apply in the order they
+    /// were sent.
     pub fn now(&mut self) -> Commands<'_> {
         Commands {
             handle: self,
@@ -1654,6 +1688,13 @@ impl MixerHandle {
         table
     }
     fn send(&mut self, frame: Option<u64>, action: Action) -> Result<()> {
+        // The mixer holds the other reference: report its loss before a full queue.
+        if Arc::strong_count(&self.outstanding) < 2 {
+            return Err(Error::invalid("The mixer was dropped"));
+        }
+        if self.outstanding.load(Ordering::Acquire) >= self.queue {
+            return Err(Error::limit("The mixer's command queue is full"));
+        }
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         let command = Command {
@@ -1661,7 +1702,13 @@ impl MixerHandle {
             sequence,
             action,
         };
-        match self.commands.push(command) {
+        // Counted before the mixer can see it, so its decrement never comes first.
+        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        let pushed = self.commands.push(command);
+        if pushed.is_err() {
+            self.outstanding.fetch_sub(1, Ordering::AcqRel);
+        }
+        match pushed {
             Ok(()) => Ok(()),
             Err(PushError::Full(_)) => Err(Error::limit("The mixer's command queue is full")),
             Err(PushError::Disconnected(_)) => Err(Error::invalid("The mixer was dropped")),

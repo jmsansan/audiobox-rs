@@ -248,17 +248,20 @@ fn fractional_tempos_and_six_eight_use_absolute_rounded_boundaries_without_drift
 #[test]
 fn quantization_happens_when_audio_receives_the_request() {
     let (mut mixer, mut handle, music) = setup(8, 1);
-    // Occupy pending with a future command, delaying the new music request.
+    // A future command fills the one-command queue until it applies at 700, so a
+    // music request cannot be accepted and then wait unreceived.
     handle
         .at(700)
         .set_bus_gain(BusId::MASTER, 1.0, Fade::NONE)
         .unwrap();
     render(&mut mixer, 100, 100);
+    let full = music.cue(&mut handle, sound(0.5, 10), 1.0, Timing::BEAT);
+    assert_eq!(full.unwrap_err().code, ErrorCode::LimitExceeded);
+    assert_eq!(render(&mut mixer, 650, 650), vec![0.0; 650]);
     let id = music
         .cue(&mut handle, sound(0.5, 10), 1.0, Timing::BEAT)
         .unwrap();
-    assert_eq!(render(&mut mixer, 650, 650), vec![0.0; 650]);
-    // Receipt is at 750, not submission frame 100. The next beat is frame 1000.
+    // Receipt is at the next render, frame 750. The next beat is frame 1000.
     let out = render(&mut mixer, 300, 11);
     assert_eq!(&out[..250], vec![0.0; 250]);
     assert_eq!(&out[250..260], vec![0.5; 10]);
