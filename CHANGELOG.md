@@ -4,6 +4,11 @@
 
 ### Changed
 
+- `synth::Synthwave` has four new public fields, `pulse_width`, `pulse_width_lfo`,
+  `osc2` and `sub`, and `synth::ControlParameter` four new variants; struct
+  literals need them, or `..Synthwave::default()`, and exhaustive matches need the
+  variants.
+
 - `MixerConfig::queue` now bounds every accepted command until it applies or is
   refused, future `at` commands included, so a command is never accepted and then
   left unreceived for a render (which made its start depend on the block size).
@@ -20,6 +25,15 @@
   `..Instrument::default()`.
 
 ### Added
+
+- Synthwave oscillators (#121): pulse width (`pw`) with its own LFO (`lfo-pw`),
+  which holds near its falling edge and is slew-limited elsewhere, so every edge
+  keeps its PolyBLEP correction through width and pitch jumps; a second
+  oscillator per unison
+  layer (`osc2`, with pitch, detune and level); and a square sub-oscillator one or
+  two octaves down (`sub`, `sub-level`). Width and levels are also synth controls.
+  Existing scores render the same bytes. `docs/synthwave-oscillators.md`
+  documents the design and measurements.
 
 - Convolution (#72): `Effect::Convolution` convolves a bus with an impulse
   response prepared by `MixerHandle::add_impulse` (mono or one per channel, up to

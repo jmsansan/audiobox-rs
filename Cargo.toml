@@ -187,3 +187,7 @@ required-features = ["mixer"]
 [[example]]
 name = "convolution"
 required-features = ["mixer", "synth"]
+
+[[example]]
+name = "synthwave_oscillators"
+required-features = ["synth"]

@@ -109,6 +109,53 @@ impl Lfo {
         }
     }
 }
+/// A second oscillator per unison layer (#121), mixed with the first before the
+/// voice filter. It shares the layer's detune and stereo position.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SecondOscillator {
+    /// Pulse, saw or triangle; noise is refused.
+    pub waveform: Waveform,
+    /// Pitch offset from the first oscillator, -24..=24 semitones.
+    pub semitones: i8,
+    /// Fine detune, -100..=100 cents, added to `semitones`.
+    pub cents: i8,
+    /// Level relative to the first oscillator, 0..=100 percent.
+    pub level: u8,
+}
+impl Default for SecondOscillator {
+    /// A saw one octave down at full level.
+    fn default() -> Self {
+        Self {
+            waveform: Waveform::Sawtooth,
+            semitones: -12,
+            cents: 0,
+            level: 100,
+        }
+    }
+}
+/// A square sub-oscillator one or two octaves below the note (#121), one per
+/// voice, centred and added before the voice filter.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SubOscillator {
+    /// 1 or 2 octaves below.
+    pub octaves: u8,
+    /// Level relative to the first oscillator, 0..=100 percent.
+    pub level: u8,
+}
+impl Default for SubOscillator {
+    fn default() -> Self {
+        Self {
+            octaves: 1,
+            level: 50,
+        }
+    }
+}
+/// The narrowest and widest pulse, as fractions of the period: the range that
+/// keeps a pulse audible under modulation.
+pub const MIN_PULSE_WIDTH: f64 = 0.05;
+/// See [`MIN_PULSE_WIDTH`].
+pub const MAX_PULSE_WIDTH: f64 = 0.95;
+
 /// Opt-in synthwave controls, combined with an instrument's waveform and amplitude
 /// ADSR. Supports pulse/square, saw and triangle. Mutually exclusive with chip/drum,
 /// except that a wavetable chip source takes `voices` alone, with every other field at
@@ -137,6 +184,17 @@ pub struct Synthwave {
     pub cutoff_lfo: Option<Lfo>,
     pub amplitude_lfo: Option<Lfo>,
     pub pan_lfo: Option<Lfo>,
+    /// Pulse width of every pulse oscillator of the voice, 5..=95 percent,
+    /// replacing their duty (#121). `None` keeps each waveform's duty.
+    pub pulse_width: Option<u8>,
+    /// Pulse-width modulation: depth 0..=45 percentage points around the width,
+    /// clamped to [`MIN_PULSE_WIDTH`]..=[`MAX_PULSE_WIDTH`]. Needs a pulse
+    /// oscillator.
+    pub pulse_width_lfo: Option<Lfo>,
+    /// A second oscillator per unison layer.
+    pub osc2: Option<SecondOscillator>,
+    /// A square sub-oscillator.
+    pub sub: Option<SubOscillator>,
 }
 impl Default for Synthwave {
     fn default() -> Self {
@@ -153,6 +211,10 @@ impl Default for Synthwave {
             cutoff_lfo: None,
             amplitude_lfo: None,
             pan_lfo: None,
+            pulse_width: None,
+            pulse_width_lfo: None,
+            osc2: None,
+            sub: None,
         }
     }
 }
@@ -191,12 +253,42 @@ impl Synthwave {
             (self.cutoff_lfo, 9600),
             (self.amplitude_lfo, 100),
             (self.pan_lfo, 100),
+            (self.pulse_width_lfo, 45),
         ] {
             if let Some(lfo) = lfo {
                 lfo.validate(max)?;
             }
         }
+        if self.pulse_width.is_some_and(|w| !(5..=95).contains(&w)) {
+            return Err(Error::invalid("Pulse width must be 5..=95 percent"));
+        }
+        if self.osc2.is_some_and(|o| {
+            matches!(o.waveform, Waveform::Noise(_))
+                || !(-24..=24).contains(&o.semitones)
+                || !(-100..=100).contains(&o.cents)
+                || o.level > 100
+        }) {
+            return Err(Error::invalid(
+                "The second oscillator needs pulse, saw or triangle, -24..=24 semitones, -100..=100 cents and level 0..=100",
+            ));
+        }
+        if self
+            .sub
+            .is_some_and(|s| !(1..=2).contains(&s.octaves) || s.level > 100)
+        {
+            return Err(Error::invalid(
+                "The sub-oscillator needs 1 or 2 octaves and level 0..=100",
+            ));
+        }
         Ok(())
+    }
+    /// Whether the voice has a pulse oscillator for the width controls, with
+    /// `waveform` as the first oscillator.
+    pub(super) fn has_pulse(&self, waveform: Waveform) -> bool {
+        matches!(waveform, Waveform::Pulse(_))
+            || self
+                .osc2
+                .is_some_and(|o| matches!(o.waveform, Waveform::Pulse(_)))
     }
 }
 #[derive(Clone, Debug)]
@@ -207,6 +299,10 @@ pub(super) struct WidePlan {
     ratios: [f64; 8],
     pans: [f64; 8],
     glide: u64,
+    /// The second oscillator's frequency ratio to the first.
+    osc2_ratio: f64,
+    /// The sub-oscillator's frequency ratio to the note.
+    sub_ratio: f64,
 }
 impl WidePlan {
     pub fn new(settings: Synthwave, rate: u32, tempo: u16) -> Self {
@@ -228,6 +324,12 @@ impl WidePlan {
             ratios,
             pans,
             glide: (settings.glide_ms as u64 * rate as u64 + 500) / 1000,
+            osc2_ratio: settings.osc2.map_or(1.0, |o| {
+                exp2((o.semitones as f64 * 100.0 + o.cents as f64) / 1200.0)
+            }),
+            sub_ratio: settings
+                .sub
+                .map_or(1.0, |s| if s.octaves == 1 { 0.5 } else { 0.25 }),
         }
     }
 }
@@ -258,6 +360,8 @@ impl FilterState {
 #[derive(Clone, Debug)]
 pub(super) struct WideVoice {
     oscillators: [Oscillator; 8],
+    second: [Oscillator; 8],
+    sub: Oscillator,
     filters: [FilterState; 2],
     age: u64,
     released: Option<(u64, f64)>,
@@ -275,6 +379,8 @@ impl WideVoice {
     pub fn new() -> Self {
         Self {
             oscillators: std::array::from_fn(|_| Oscillator::new(super::Aliasing::BandLimited)),
+            second: std::array::from_fn(|_| Oscillator::new(super::Aliasing::BandLimited)),
+            sub: Oscillator::new(super::Aliasing::BandLimited),
             filters: [FilterState::default(); 2],
             age: 0,
             released: None,
@@ -301,12 +407,22 @@ impl WideVoice {
             self.released = None;
             self.filter_level = 0.0;
             self.filters = [FilterState::default(); 2];
-            for (i, osc) in self.oscillators.iter_mut().enumerate() {
+            for (i, (osc, second)) in self
+                .oscillators
+                .iter_mut()
+                .zip(&mut self.second)
+                .enumerate()
+            {
                 *osc = Oscillator::new(super::Aliasing::BandLimited);
                 // A small fixed offset decorrelates voices without cancelling a
                 // zero-detune square wave into silence.
                 osc.phase_offset(i as f64 * 0.037);
+                // The second oscillator starts a quarter turn later, so an
+                // identical layer does not merely double the first.
+                *second = Oscillator::new(super::Aliasing::BandLimited);
+                second.phase_offset(i as f64 * 0.037 + 0.25);
             }
+            self.sub = Oscillator::new(super::Aliasing::BandLimited);
         }
     }
     pub fn release(&mut self) {
@@ -351,13 +467,50 @@ impl WideVoice {
             self.hz = (cents.to_bits(), crate::math::cents_to_hz(cents));
         }
         let hz = self.hz.1;
+        // Pulse width: the set or controlled width, or each wave's duty, plus
+        // the LFO, within the audible range.
+        let width = if s.pulse_width.is_some() || s.pulse_width_lfo.is_some() {
+            let base = get(ControlParameter::PulseWidth)
+                .or(s.pulse_width.map(|w| w as f64))
+                .map(|w| w / 100.0);
+            let swing = lfo(s.pulse_width_lfo, ControlParameter::PulseWidthLfoDepth) / 100.0;
+            Some((base, swing))
+        } else {
+            None
+        };
+        let next = |osc: &mut Oscillator, wave: Waveform, hz: f64| match (width, wave) {
+            (Some((base, swing)), Waveform::Pulse(duty)) => osc.next_moving_pulse(
+                (base.unwrap_or(duty.fraction()) + swing).clamp(MIN_PULSE_WIDTH, MAX_PULSE_WIDTH),
+                hz,
+                plan.rate,
+            ),
+            _ => osc.next(wave, hz, plan.rate),
+        };
+        let second = s.osc2.map(|o| {
+            let level = get(ControlParameter::Osc2Level).unwrap_or(o.level as f64) / 100.0;
+            (o.waveform, level)
+        });
         let mut out = [0.0; 2];
         for i in 0..s.unison as usize {
-            let sample =
-                self.oscillators[i].next(wave, hz * plan.ratios[i], plan.rate) / s.unison as f64;
+            let mut sample = next(&mut self.oscillators[i], wave, hz * plan.ratios[i]);
+            if let Some((wave, level)) = second {
+                let hz = hz * plan.ratios[i] * plan.osc2_ratio;
+                sample += next(&mut self.second[i], wave, hz) * level;
+            }
+            let sample = sample / s.unison as f64;
             let pan = plan.pans[i];
             out[0] += sample * (1.0 - pan.max(0.0));
             out[1] += sample * (1.0 + pan.min(0.0));
+        }
+        if let Some(sub) = s.sub {
+            let level = get(ControlParameter::SubLevel).unwrap_or(sub.level as f64) / 100.0;
+            let sample = self.sub.next(
+                Waveform::Pulse(super::Duty::Half),
+                hz * plan.sub_ratio,
+                plan.rate,
+            ) * level;
+            out[0] += sample;
+            out[1] += sample;
         }
         if let Some(f) = s.filter {
             self.filter_level = if let Some((age, from)) = &mut self.released {

@@ -126,6 +126,11 @@ pub struct Oscillator {
     phase: u64,
     lfsr: Lfsr,
     aliasing: Aliasing,
+    /// The last width of [`Oscillator::next_moving_pulse`], NaN before the first.
+    width: f64,
+    /// The phase increment, in turns, that led to the current phase in
+    /// [`Oscillator::next_moving_pulse`], NaN before the first sample.
+    advanced: f64,
 }
 impl Oscillator {
     pub(super) fn phase_offset(&mut self, turns: f64) {
@@ -136,6 +141,8 @@ impl Oscillator {
             phase: 0,
             lfsr: Lfsr::new(NoiseMode::Long),
             aliasing,
+            width: f64::NAN,
+            advanced: f64::NAN,
         }
     }
     /// Returns the sample at the current phase, in -1..=1 for naive waveforms, then
@@ -165,6 +172,62 @@ impl Oscillator {
             0.5
         };
         self.tone(Shape::Pulse(duty), frequency, sample_rate)
+    }
+    /// A band-limited pulse whose width may move every sample (#121). The width
+    /// follows `width` (clamped to 0.01..=0.99), but holds while the falling edge
+    /// is within two phase increments of the phase, and elsewhere moves per
+    /// sample at most half of both the increment that led to this sample and
+    /// the next one. So the edge never crosses backwards, and every crossing
+    /// happens at a fixed width, at the phase's own speed: both PolyBLEP lobes
+    /// of both edges use the exact increments around the crossing, through
+    /// width and pitch jumps alike. A fast sweep on a low note is slowed; above
+    /// a quarter of the sample rate the edge zone covers the whole period and
+    /// the width holds. At a constant width and pitch it gives the same
+    /// samples as [`Oscillator::next_pulse`].
+    pub(super) fn next_moving_pulse(
+        &mut self,
+        width: f64,
+        frequency: f64,
+        sample_rate: u32,
+    ) -> f64 {
+        let target = if width.is_finite() {
+            width.clamp(0.01, 0.99)
+        } else {
+            0.5
+        };
+        let rate = sample_rate.max(1) as f64;
+        let increment = (clamp_frequency(frequency, rate) / rate * ONE as f64).round() as u64;
+        let dt = increment as f64 / ONE as f64;
+        let advanced = if self.advanced.is_nan() {
+            dt
+        } else {
+            self.advanced
+        };
+        let t = (self.phase & FRACTION) as f64 / ONE as f64;
+        let d = if self.width.is_nan() {
+            target
+        } else {
+            // The width holds while the falling edge is within two increments
+            // of the phase, so every crossing happens at a fixed width and
+            // exactly the phase's speed. Elsewhere it moves at most half of
+            // either increment, so it cannot reach the edge zone's inner part
+            // or cross the phase.
+            let u = wrap(t - self.width);
+            if u >= 1.0 - 2.0 * dt || u < 2.0 * advanced {
+                self.width
+            } else {
+                let limit = advanced.min(dt) * 0.5;
+                self.width + (target - self.width).clamp(-limit, limit)
+            }
+        };
+        self.width = d;
+        self.advanced = dt;
+        self.phase = (self.phase & FRACTION) + increment;
+        let mut value = if t < d { 1.0 } else { -1.0 };
+        if self.aliasing == Aliasing::BandLimited {
+            value += edge_residual(t, advanced, dt) - edge_residual(wrap(t - d), advanced, dt);
+        }
+        value
     }
     /// Separate fixed register clock for opt-in period-table noise.
     pub(super) fn clocked_noise(&mut self, mode: NoiseMode, clock: f64, sample_rate: u32) -> f64 {
@@ -263,6 +326,23 @@ fn poly_blep(t: f64, dt: f64) -> f64 {
     }
 }
 
+/// [`poly_blep`] for an edge that crossed at speed `behind` and will cross at
+/// speed `ahead` (turns per sample, each up to 0.75), at phase `u` from the edge.
+/// The two lobes add where they overlap, so the result stays continuous near
+/// Nyquist. With equal speeds up to 0.5 it equals [`poly_blep`].
+fn edge_residual(u: f64, behind: f64, ahead: f64) -> f64 {
+    let mut residual = 0.0;
+    if u < behind {
+        let x = u / behind;
+        residual += 2.0 * x - x * x - 1.0;
+    }
+    if u > 1.0 - ahead {
+        let x = (u - 1.0) / ahead;
+        residual += x * x + 2.0 * x + 1.0;
+    }
+    residual
+}
+
 /// Residual of a band-limited corner whose slope rises by one unit per sample,
 /// for a phase `t` near the corner at 0: the integral of the PolyBLEP residual.
 fn poly_blamp(t: f64, dt: f64) -> f64 {
@@ -279,6 +359,197 @@ fn poly_blamp(t: f64, dt: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The largest change between adjacent samples. A PolyBLEP edge of height
+    /// 2 changes by at most 1.5 per sample; an unsmoothed one by 2.
+    fn largest_step(samples: &[f64]) -> f64 {
+        samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max)
+    }
+    /// Renders a moving pulse at a 1 Hz rate, so frequencies are turns per
+    /// sample, from per-sample (width, frequency) pairs.
+    fn moving(plan: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
+        moving_with(Aliasing::BandLimited, plan)
+    }
+    fn moving_with(aliasing: Aliasing, plan: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
+        let mut osc = Oscillator::new(aliasing);
+        // A sample rate of 2^20 keeps the frequency resolution fine.
+        let rate = 1 << 20;
+        plan.map(|(w, f)| osc.next_moving_pulse(w, f * rate as f64, rate))
+            .collect()
+    }
+
+    #[test]
+    fn edge_residual_is_continuous_and_matches_poly_blep() {
+        for (behind, ahead) in [
+            (0.1, 0.1),
+            (0.3, 0.6),
+            (0.5, 0.5),
+            (0.75, 0.75),
+            (0.75, 0.25),
+        ] {
+            let step = 1e-6;
+            let mut u = step;
+            let mut previous = edge_residual(u, behind, ahead);
+            while u < 1.0 - step {
+                u += step;
+                let value = edge_residual(u, behind, ahead);
+                assert!(
+                    (value - previous).abs() < 1e-4,
+                    "{behind}/{ahead} at {u}: {previous} -> {value}"
+                );
+                previous = value;
+            }
+            // At the edge it cancels the naive step of 2 from both sides.
+            assert!((edge_residual(1e-12, behind, ahead) + 1.0).abs() < 1e-6);
+            assert!((edge_residual(1.0 - 1e-12, behind, ahead) - 1.0).abs() < 1e-6);
+        }
+        for dt in [0.01, 0.2, 0.5] {
+            for i in 0..1000 {
+                let u = i as f64 / 1000.0;
+                assert_eq!(
+                    edge_residual(u, dt, dt).to_bits(),
+                    poly_blep(u, dt).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moving_edges_stay_smoothed_through_width_and_pitch_jumps() {
+        let cases: [(&str, Vec<(f64, f64)>); 5] = [
+            // Width steps across the whole range, first sample included.
+            (
+                "width steps",
+                (0..20_000)
+                    .map(|n| (if (n / 1500) % 2 == 0 { 0.01 } else { 0.99 }, 0.0071))
+                    .collect(),
+            ),
+            // Pitch jumps up with a width jump at the same sample, and back,
+            // every 97 samples so they land at every phase of the edge.
+            (
+                "pitch and width jumps",
+                (0..20_000)
+                    .map(|n| {
+                        if (n / 97) % 2 == 0 {
+                            (0.2, 0.0043)
+                        } else {
+                            (0.8, 0.091)
+                        }
+                    })
+                    .collect(),
+            ),
+            // A fast LFO beyond the clamp range: entering and leaving the clamp.
+            (
+                "clamped sweep",
+                (0..20_000)
+                    .map(|n| (0.5 + 0.8 * (n as f64 * 0.003).sin(), 0.0057))
+                    .collect(),
+            ),
+            // A glide up and down with a width LFO.
+            (
+                "glide",
+                (0..20_000)
+                    .map(|n| {
+                        let f = 0.001 + 0.05 * (n as f64 / 20_000.0 * std::f64::consts::PI).sin();
+                        (0.5 + 0.4 * (n as f64 * 0.01).sin(), f)
+                    })
+                    .collect(),
+            ),
+            // Vibrato and a width LFO together.
+            (
+                "vibrato",
+                (0..20_000)
+                    .map(|n| {
+                        let f = 0.02 * (1.0 + 0.3 * (n as f64 * 0.02).sin());
+                        (0.5 + 0.45 * (n as f64 * 0.013).cos(), f)
+                    })
+                    .collect(),
+            ),
+        ];
+        for (name, plan) in cases {
+            let samples = moving(plan.into_iter());
+            assert!(
+                samples
+                    .iter()
+                    .all(|s| s.is_finite() && s.abs() <= 1.0 + 1e-9),
+                "{name}"
+            );
+            let step = largest_step(&samples);
+            assert!(step <= 1.5 + 1e-9, "{name}: {step}");
+        }
+    }
+
+    #[test]
+    fn arbitrary_width_and_pitch_changes_never_leave_an_unsmoothed_step() {
+        // The review's case: a width held, then two jumps right at an edge.
+        let plan = [0.25, 0.25, 0.25, 0.25, 0.5, 0.1, 0.1, 0.1, 0.1];
+        let samples = moving(plan.iter().map(|&w| (w, 1.0 / 16.0)));
+        assert!(largest_step(&samples) <= 1.5 + 1e-9, "{samples:?}");
+        // Random targets every sample and random pitch jumps, from many starts.
+        let mut state = 0x9e37_79b9u32;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f64 / u32::MAX as f64
+        };
+        for _ in 0..50 {
+            let mut f = 0.002 + 0.018 * random();
+            let plan: Vec<(f64, f64)> = (0..4000)
+                .map(|_| {
+                    if random() < 0.01 {
+                        f = 0.002 + 0.018 * random();
+                    }
+                    (0.05 + 0.9 * random(), f)
+                })
+                .collect();
+            let samples = moving(plan.iter().copied());
+            assert!(
+                samples
+                    .iter()
+                    .all(|s| s.is_finite() && s.abs() <= 1.0 + 1e-9)
+            );
+            let step = largest_step(&samples);
+            assert!(step <= 1.5 + 1e-9, "{step}");
+            // Corrections only next to an actual edge: the naive pulse, with the
+            // same widths, changes sign on one side of every corrected sample.
+            // This holds here because the edges are several samples apart
+            // (increments up to 0.02, widths 5..95%); an interval crossing both
+            // edges corrects a sample without a sign change. The first sample
+            // is skipped: like every oscillator, it treats the phase as already
+            // moving at the current increment.
+            let naive = moving_with(Aliasing::Naive, plan.iter().copied());
+            for n in 1..naive.len() - 1 {
+                if (samples[n] - naive[n]).abs() > 1e-12 {
+                    assert!(
+                        naive[n - 1] != naive[n] || naive[n] != naive[n + 1],
+                        "a correction away from any edge at {n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrinking_width_near_nyquist_stays_bounded() {
+        let samples =
+            moving((0..4000).map(|n| (0.95 - n as f64 * 0.0002, 0.45 + (n % 7) as f64 * 0.007)));
+        assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 3.0));
+    }
+
+    #[test]
+    fn a_constant_moving_pulse_equals_the_fixed_pulse() {
+        let mut fixed = Oscillator::new(Aliasing::BandLimited);
+        let mut moving = Oscillator::new(Aliasing::BandLimited);
+        for n in 0..10_000 {
+            let a = fixed.next_pulse(0.3, 523.25, 48_000);
+            let b = moving.next_moving_pulse(0.3, 523.25, 48_000);
+            assert_eq!(a.to_bits(), b.to_bits(), "{n}");
+        }
+    }
     #[test]
     fn lfsr_periods() {
         for (mode, period) in [(NoiseMode::Long, 32767), (NoiseMode::Short, 93)] {
