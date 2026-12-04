@@ -52,8 +52,9 @@ a nonlinear fade curve can cross a bound between valid endpoints.
   one would release.
 - The band-pass is normalized at its input: each section filters `k·x` and outputs
   its band, the same response as `k` times the band of `x`, but with states near
-  the input's size at any `q`. A change of `q` therefore neither releases stored
-  resonance nor drops the level while a narrower band builds up.
+  the input's size at any `q`. On a settled tone at the centre, a change of `q`
+  therefore neither releases stored resonance nor drops the level while a
+  narrower band builds up; off the centre it can release some (see below).
 - The high-pass reads `k·v1`. When its damping grows (`q` falls), the band is
   scaled by the ratio of the old damping to the new, so the resonance a high `q`
   stored is not released through the larger `k`; a falling damping needs nothing.
@@ -63,17 +64,22 @@ a nonlinear fade curve can cross a bound between valid endpoints.
   their charge would. The reference below is the largest steady gain at the tone
   along the parameter path, at least unity. A settled tone through cutoff, `q`
   and combined ramps and jumps, every mode and slope, tones from 10 Hz to
-  21.6 kHz (`ramp_grid_report`, ignored by default) peaks at worst at:
+  21.6 kHz, at 48 kHz with linear ramps (`ramp_grid_report`, ignored by
+  default), peaks at worst at:
 
   | Change | Worst | Case |
   | --- | --- | --- |
-  | instant | 1.85× | 12 dB band-pass at 21.6 kHz, `q` 0.5 to 20, 10 kHz tone |
-  | 20 frames | 2.44× | 24 dB high-pass 1 kHz to 10 Hz at `q` 0.5, 1 kHz tone |
-  | 100 frames | 1.43× | the same sweep |
-  | 2400 frames (50 ms) | 1.17× | |
+  | instant | 2.37× | 24 dB high-pass 15 kHz to 10 Hz at `q` 0.5, 15 kHz tone |
+  | 20 frames | 2.45× | 24 dB high-pass 980 Hz to 10 Hz at `q` 0.5, 1 kHz tone |
+  | 100 frames | 2.26× | 24 dB high-pass 500 Hz to 10 Hz at `q` 0.5, 500 Hz tone |
+  | 2400 frames (50 ms) | 2.09× | 24 dB high-pass 21.6 kHz at `q` 20 to 10 Hz at `q` 0.5, 500 Hz tone |
 
-  `tests/resonant_filters.rs` keeps the worst cases and the review's scenarios at
-  2.5, 1.5 and 1.25 times the reference, and checks, through the ramp, that a
+  The largest come from a high-pass sweeping down past a tone it was attenuating:
+  its integrators hold that tone's low-frequency share, which the slower filter
+  then releases. Sweeps over a narrower range, or slower, stay lower (a 50 ms
+  sweep of a 24 dB high-pass from 100 Hz to 10 Hz under a 50 Hz tone peaks at
+  1.63×). `tests/resonant_filters.rs` keeps the worst cases and the review's
+  scenarios at 2.6 times the reference, and checks, through the ramp, that a
   band-pass keeps at least 90% of its level at its centre when its `q` changes.
   For clean automation, ramp over tens of milliseconds; to change a sound at
   once, crossfade two buses.

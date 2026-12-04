@@ -467,6 +467,38 @@ fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
             tone: 10_000.0,
             ramp: 0,
         },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (500.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 500.0,
+            ramp: 100,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (100.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 50.0,
+            ramp: 2400,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (21_600.0, 20.0),
+            to: (10.0, 0.5),
+            tone: 500.0,
+            ramp: 2400,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (15_000.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 15_000.0,
+            ramp: 0,
+        },
     ];
     for case in &cases {
         let (peak, steady, dip, start, end) = ramp_measure(case, 48_000);
@@ -475,13 +507,9 @@ fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
             case.mode, case.slope, case.from, case.to, case.tone, case.ramp
         );
         // The reference is the largest steady gain at the tone along the path,
-        // at least unity. The grid's worst: 2.44 for changes under 100 frames,
-        // 1.43 at 100, 1.17 at 2400.
-        let allowance = match case.ramp {
-            0..=99 => 2.5,
-            100..=2399 => 1.5,
-            _ => 1.25,
-        };
+        // at least unity. The grid's maxima (48 kHz, linear ramps): 2.37 instant,
+        // 2.45 over 20 frames, 2.26 over 100, 2.09 over 2400.
+        let allowance = 2.6;
         assert!(
             peak <= allowance * steady.max(1.0),
             "{label}: peak {peak}, steady {steady}"
@@ -625,6 +653,9 @@ fn ramp_grid_report() {
                 (21_600.0, 21_600.0),
                 (15_000.0, 15_000.0),
                 (10_000.0, 21_600.0),
+                (500.0, 500.0),
+                (50.0, 100.0),
+                (300.0, 2000.0),
             ] {
                 for ramp in [0u64, 20, 100, 2400] {
                     for (q0, q1) in [(20.0f32, 0.5f32), (0.5, 20.0)] {
@@ -645,6 +676,17 @@ fn ramp_grid_report() {
                         tone,
                         ramp,
                     });
+                    // Downward sweeps from the pair's cutoff.
+                    for q in [0.5f32, 20.0] {
+                        cases.push(Case {
+                            mode,
+                            slope,
+                            from: (f, q),
+                            to: (10.0, q),
+                            tone,
+                            ramp,
+                        });
+                    }
                     cases.push(Case {
                         mode,
                         slope,

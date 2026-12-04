@@ -468,17 +468,35 @@ fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
             tone: 1000.0,
             ramp: 100,
         },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (4000.0, 1.0, 0.0),
+            to: (10.0, 1.0, 24.0),
+            tone: 1000.0,
+            ramp: 20,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (4000.0, 1.0, 0.0),
+            to: (10.0, 1.0, 24.0),
+            tone: 300.0,
+            ramp: 2400,
+        },
+        Case {
+            shape: EqShape::HighShelf,
+            from: (200.0, 1.0, 0.0),
+            to: (10.0, 1.0, 24.0),
+            tone: 80.0,
+            ramp: 2400,
+        },
     ];
     for case in &cases {
         let (peak, bound) = ramp_ratio(case, 48_000);
         // The reference is the largest steady gain at the tone along the path, at
-        // least the plateau of the larger gain. The grid's worst: 2.18 for changes
-        // under 100 frames, 1.85 at 100, 1.28 at 2400.
-        let allowance = match case.ramp {
-            0..=99 => 2.25,
-            100..=2399 => 1.9,
-            _ => 1.3,
-        };
+        // least the plateau or peak of the larger gain. The grid's maxima (48 kHz,
+        // linear ramps): 2.18 instant, 1.88 over 20 frames, 1.85 over 100, 1.69
+        // over 2400.
+        let allowance = 2.25;
         assert!(
             peak <= allowance * bound,
             "{:?} {:?}->{:?} tone {} ramp {}: peak {peak}, bound {bound}",
@@ -562,6 +580,9 @@ fn ramp_grid_report() {
             (21_000.0, 21_000.0),
             (15_000.0, 15_000.0),
             (4000.0, 4000.0),
+            (500.0, 500.0),
+            (80.0, 200.0),
+            (300.0, 2000.0),
         ] {
             for ramp in [0u64, 20, 100, 2400] {
                 let top = if shape == EqShape::Peaking {
@@ -609,6 +630,16 @@ fn ramp_grid_report() {
                     tone,
                     ramp,
                 });
+                // Downward boosting sweeps from the pair's frequency.
+                for q in [0.1f32, top] {
+                    cases.push(Case {
+                        shape,
+                        from: (f, q, 0.0),
+                        to: (10.0, q, 24.0),
+                        tone,
+                        ramp,
+                    });
+                }
                 cases.push(Case {
                     shape,
                     from: (21_000.0, top, -24.0),

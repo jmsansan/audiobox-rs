@@ -41,13 +41,15 @@ A shelf's poles move with its gain, to the frequency divided (low shelf) or
 multiplied (high shelf) by the square root of the half-gain amplitude, so a gain
 ramp sweeps a resonance past what it has stored. That is why a shelf's `q` stops
 at 1: at 2 such a ramp already reaches 1.9 times the band's largest gain. A bell's
-poles stay where they are.
+poles keep their frequency, but their sharpness follows the gain: the section's
+`q` is the bell's `q` times the half-gain amplitude `10^(gain_db/40)`.
 
 These rules prevent bursts, not every transient. No state mapping is right at
-every frequency, so changes faster than the band's own response time (about
-`q / (π·f)`: 115 ms for `q` 18 at 50 Hz) still behave like an analog EQ whose
-capacitors keep their charge. A sweep or gain jump can briefly overshoot the
-reference by up to about 2.2 times (see Measurements). A bell whose `q` rises
+every frequency, so changes faster than the band's own response time still
+behave like an analog EQ whose capacitors keep their charge. For a bell that time
+is about `q · 10^(gain_db/40) / (π·f)`: at 50 Hz and `q` 18, 456 ms at +24 dB and
+29 ms at -24 dB. A sweep or gain jump can briefly overshoot the reference by up
+to about 2.2 times (see Measurements). A bell whose `q` rises
 builds its narrower resonance over that time, so its boost or cut takes hold
 gradually: a 100-frame ramp of a 50 Hz bell from `q` 0.1 to 18 leaves a boost at
 about 10% of its new level, or a cut leaking about 13 times its new level, for the
@@ -94,11 +96,14 @@ endpoints. A band at 0 dB passes its input unchanged, bit for bit.
 - a settled tone through gain, `q` and combined frequency ramps and jumps, among
   them the review's scenarios, against a reference: the larger of the steady gain
   at the tone along the parameter path and the plateau or peak of the larger gain
-  setting. `ramp_grid_report` (ignored by default) runs about 2,600 such cases,
-  every shape with tones from 9.5 Hz to 21 kHz; the worst, all for a high shelf
-  sweeping from 4 kHz at 0 dB to 10 Hz at +24 dB, are 2.18 times the reference
-  for an instant jump, 1.88 over 20 frames, 1.85 over 100, and 1.28 over 2400
-  (50 ms). The tests keep them at 2.25, 1.9 and 1.3;
+  setting. `ramp_grid_report` (ignored by default) runs about 4,000 such cases,
+  every shape with tones from 9.5 Hz to 21 kHz, at 48 kHz with linear ramps.
+  The worst, all for a `q` 1 high shelf sweeping from 4 kHz at 0 dB to 10 Hz at
+  +24 dB, are 2.18 times the reference for an instant jump (4 kHz tone), 1.88
+  over 20 frames and 1.85 over 100 (1 kHz tone), and 1.69 over 2400 frames,
+  50 ms (300 Hz tone); the review's bass case, 200 Hz to 10 Hz under an 80 Hz
+  tone over 50 ms, peaks at 1.55. The tests keep these cases at 2.25 times the
+  reference;
 - fast (100-frame) and slow (3000-frame) ramps of frequency, `q` and gain between
   their bounds on two bands, with every fade curve, at 44.1 and 96 kHz: finite,
   below the input peak times both bands' largest gains (twice, for overshoot), and
