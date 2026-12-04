@@ -98,15 +98,67 @@ fn a_new_note_starts_the_first_stage_from_the_current_level() {
     slope(&s, 1000..1199, -0.3 / 200.0);
     close(&s, 1200, 0.0);
     close(&s, 1230, 1.0);
-    // A legato note continues the stages without restarting them.
+    // A legato note continues the stages without restarting them: two tied
+    // notes of one pitch render as one held note.
     let legato = levels(&format!(
         "tempo 60\ninstrument x wave=saw voices=1 legato=on {SHAPE}\nchannel a=@x q8 c4 c4"
     ));
     let held = levels(&format!(
         "tempo 60\ninstrument x wave=saw voices=1 legato=on {SHAPE}\nchannel a=@x q8 c2"
     ));
-    let peak = |s: &[f64], r: std::ops::Range<usize>| s[r].iter().fold(0.0f64, |m, &v| m.max(v));
-    assert!((peak(&legato, 1000..1200) - peak(&held, 1000..1200)).abs() < 0.05);
+    assert_eq!(legato.len(), held.len());
+    let worst = legato
+        .iter()
+        .zip(&held)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-6, "{worst}");
+}
+
+#[test]
+fn a_note_after_an_instant_release_starts_from_silence() {
+    // The first note's release of 0 cuts it at full level; after the rest the
+    // second note attacks from silence again.
+    let s =
+        levels("tempo 60\ninstrument x wave=pulse env=100:100 release=0\nchannel a=@x c4 r4 c4");
+    close(&s, 999, 1.0);
+    assert!(s[1000..2000].iter().all(|&v| v == 0.0));
+    close(&s, 2000, 0.0);
+    close(&s, 2050, 0.5);
+}
+
+#[test]
+fn periodic_loops_repeat_stolen_stage_voices_exactly() {
+    // Long releases on a two-voice pool, stolen in turn by the note each lap plays.
+    let score = Score::parse(
+        "tempo 120\ninstrument x wave=saw voices=2 env=5:100,50:70,800:20 release=900\nchannel a=@x q4 {c e}4 L g8",
+    )
+    .unwrap();
+    let frames = |ticks: u64| {
+        (ticks * RATE as u64 * 60 / (score.tempo() as u64 * score.ticks_per_quarter() as u64))
+            as usize
+    };
+    let intro = frames(score.loop_tick().unwrap());
+    let body = frames(score.length_ticks()) - intro;
+    let render = |periodic_loops| {
+        let options = RenderOptions {
+            loops: Some(3),
+            periodic_loops,
+            ..Default::default()
+        };
+        score
+            .render_with(RATE, &options)
+            .unwrap()
+            .channel_data(0)
+            .unwrap()
+            .to_vec()
+    };
+    let lap = |s: &[f32], n: usize| s[intro + n * body..intro + (n + 1) * body].to_vec();
+    let (free, periodic) = (render(false), render(true));
+    assert_ne!(lap(&free, 1), lap(&free, 2), "the stages carry across laps");
+    assert!(lap(&periodic, 1).iter().any(|s| s.abs() > 1e-3));
+    assert_eq!(lap(&periodic, 1), lap(&periodic, 2));
+    assert_eq!(lap(&periodic, 1), lap(&periodic, 3));
 }
 
 #[test]
@@ -197,7 +249,10 @@ fn invalid_stage_plans_are_rejected() {
         ("env=", ErrorCode::Syntax),
         ("env=10-100", ErrorCode::Syntax),
         ("env=10:100,", ErrorCode::Syntax),
-        ("env=10:256", ErrorCode::Syntax),
+        ("env=10:256", ErrorCode::InvalidArgument),
+        ("env=-1:50", ErrorCode::InvalidArgument),
+        ("env=99999999999:50", ErrorCode::InvalidArgument),
+        ("env=10:x", ErrorCode::Syntax),
         ("env=10:101", ErrorCode::InvalidArgument),
         (
             "env=1:1,1:1,1:1,1:1,1:1,1:1,1:1,1:1,1:1",

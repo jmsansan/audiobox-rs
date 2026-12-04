@@ -89,12 +89,15 @@
 //!
 //! `env=ms:level,...` replaces the attack, decay and sustain of `adsr` with up to
 //! eight linear stages (#73). Each note starts the first stage from the level its
-//! voice is at (silence for a fresh voice, so a retrigger does not click) and moves
-//! to each stage's level over its milliseconds; a stage of 0 ms jumps. The last
-//! stage's level holds while the note is held: end at 0 for a one-shot. Note-off in
-//! any stage releases linearly from the level reached over the release, set by
-//! `release=ms` or the last `adsr` value; the other `adsr` values must keep their
-//! defaults. A legato note continues the stages, like the ADSR.
+//! voice is at and moves to each stage's level over its milliseconds, so a
+//! retrigger ramps from where the last note left off rather than jumping (unless
+//! the first stage is 0 ms, which jumps). A fresh or free voice starts from
+//! silence, and so does a pooled wavetable note, stolen voices included, as with
+//! the ADSR. The last stage's level holds while the note is held: end at 0 for a
+//! one-shot. Note-off in any stage releases linearly from the level reached over
+//! the release, set by `release=ms` or the last `adsr` value; a release of 0 cuts
+//! to silence. The other `adsr` values must keep their defaults. A legato note
+//! continues the stages, like the ADSR.
 //!
 //! ```text
 //! instrument swell wave=saw env=200:0,30:100,80:60,400:30 release=300

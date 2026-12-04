@@ -436,6 +436,14 @@ impl Voice {
             };
             self.position = 0;
             self.from = self.level;
+            // A release of 0 cuts stages to silence, so the next note starts from
+            // there. The ADSR keeps its level, which its legacy renders depend on.
+            let stages = self
+                .event
+                .is_some_and(|e| plans[e.instrument].stage_count > 0);
+            if release == 0 && stages {
+                self.level = 0.0;
+            }
         }
     }
     fn envelope(&mut self, plan: &Plan) -> f64 {

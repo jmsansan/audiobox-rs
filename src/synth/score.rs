@@ -175,8 +175,8 @@ pub struct EnvelopeStage {
 
 /// A bounded multi-stage amplitude envelope (#73), in place of the attack, decay
 /// and sustain of [`Envelope`]. A note starts the first stage from the level its
-/// voice is at (silence for a fresh voice), runs the stages in order and holds
-/// the last stage's level until note-off. Note-off during any stage releases from
+/// voice is at (silence for a free voice or a pooled wavetable note), runs the
+/// stages in order and holds the last stage's level until note-off. Note-off during any stage releases from
 /// the level reached, linearly over [`Envelope::release_ms`]. Stages are linear,
 /// fixed when the score is prepared and stored inline, without allocation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

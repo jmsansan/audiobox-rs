@@ -1,6 +1,6 @@
 //! Multi-stage envelopes (#73): listening fixtures and transition metrics.
 //!
-//! `cargo run --release --example envelope_stages --features synth [OUT_DIR]`
+//! `cargo run --release --example envelope_stages --features synth [-- OUT_DIR]`
 //! writes to `target/envelope_stages` (or OUT_DIR):
 //! - `pad-adsr.wav`: a saw pad on the ADSR, for reference;
 //! - `pad-swell.wav`: the same chords with a delayed swell and two decays;

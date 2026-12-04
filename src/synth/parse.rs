@@ -518,11 +518,17 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                 };
             }
             "env" => {
+                // Integers out of a field's range saturate, so validation reports
+                // them as out of range rather than malformed.
                 let stage = |item: &str| -> Option<super::EnvelopeStage> {
                     let (ms, level) = item.trim().split_once(':')?;
+                    let number = |v: &str, max: u32| {
+                        let v: i64 = v.trim().parse().ok()?;
+                        Some(if v < 0 { max } else { v.min(max as i64) as u32 })
+                    };
                     Some(super::EnvelopeStage {
-                        ms: ms.trim().parse().ok()?,
-                        level: level.trim().parse().ok()?,
+                        ms: number(ms, u32::MAX)?,
+                        level: number(level, u8::MAX as u32)? as u8,
                     })
                 };
                 let stages = value
