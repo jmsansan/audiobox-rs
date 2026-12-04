@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Resonant bus filters (#129): `Effect::Resonant(ResonantFilter)` with
+  `ResonantMode::{LowPass, HighPass, BandPass}` and `FilterSlope::{Db12, Db24}`.
+  Topology-preserving state-variable sections whose cutoff (10 Hz to 0.45 × the
+  rate) and `q` (0.5–20) follow the slot's per-sample ramps; gain at the cutoff is
+  `q` at either slope, and a band-pass keeps unity gain at its centre. Mode and
+  slope are fixed at installation. `docs/resonant-filters.md` records the design,
+  tolerances and the listening fixture.
+
 ## 0.9.0 — 2026-12-04
 
 ### Changed
