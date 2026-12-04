@@ -163,3 +163,7 @@ required-features = ["voice"]
 [[example]]
 name = "resonant_filters"
 required-features = ["mixer", "synth"]
+
+[[example]]
+name = "parametric_eq"
+required-features = ["mixer", "synth"]

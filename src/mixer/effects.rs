@@ -9,7 +9,8 @@
 //! [`Bitcrusher`] deliberately quantizes and holds samples; [`Saturation`] applies
 //! a cubic soft curve. Neither suppresses aliasing by default; saturation can
 //! oversample 2x or 4x, with a fixed latency. [`ResonantFilter`] sections take
-//! their cutoff and resonance from the ramps on every sample and keep their state.
+//! their cutoff and resonance from the ramps on every sample and keep their state;
+//! so do [`EqBand`]s with their frequency, `q` and gain.
 //! Parameter smoothing does not remove their intentional waveform discontinuities.
 //!
 //! Named buses run in combined audio/sidechain dependency order, effects before the bus fader.
@@ -45,7 +46,7 @@ mod filter;
 pub use colour::{
     Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
 };
-pub use filter::{FilterSlope, ResonantFilter, ResonantMode};
+pub use filter::{EqBand, EqShape, FilterSlope, ResonantFilter, ResonantMode};
 
 /// Maximum effects per bus, including the master.
 pub const MAX_EFFECTS: usize = 16;
@@ -188,6 +189,8 @@ pub enum Effect {
     Saturation(Saturation),
     /// Resonant 12 or 24 dB/octave low-, high- or band-pass.
     Resonant(ResonantFilter),
+    /// One parametric EQ band: a peaking bell or a low or high shelf.
+    Eq(EqBand),
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +298,11 @@ impl Effect {
                 s.values = f.values(rate)?;
                 s.capacity = f.shape();
             }
+            Self::Eq(band) => {
+                s.kind = 11;
+                s.values = band.values(rate)?;
+                s.capacity = band.shape_code();
+            }
         }
         Ok(s)
     }
@@ -320,6 +328,7 @@ struct Node {
 enum State {
     Colour(colour::Processor),
     Resonant(Box<filter::Resonant>),
+    Eq(Box<filter::Equalizer>),
     Filter {
         memory: [f64; 8],
         cutoff: f64,
@@ -434,6 +443,7 @@ impl Chain {
                             .collect(),
                     },
                     10 => State::Resonant(Box::new(filter::Resonant::new(s.capacity, rate))),
+                    11 => State::Eq(Box::new(filter::Equalizer::new(s.capacity, rate))),
                     _ => State::Colour(colour::Processor::new(
                         s.kind,
                         rate,
@@ -454,7 +464,7 @@ impl Chain {
         self.nodes.get(slot).is_some_and(|n| {
             n.settings.kind == settings.kind
                 && (settings.kind != 3 || settings.capacity <= n.settings.capacity)
-                && (!matches!(settings.kind, 9 | 10) || settings.capacity == n.settings.capacity)
+                && (!matches!(settings.kind, 9..=11) || settings.capacity == n.settings.capacity)
         })
     }
     fn update(&mut self, slot: usize, settings: Settings, clock: u64, len: u64, curve: FadeCurve) {
@@ -479,6 +489,7 @@ impl Node {
             match &mut self.state {
                 State::Colour(processor) => processor.process(&mut x, p, rate, ch),
                 State::Resonant(filter) => filter.process(&mut x, p, ch),
+                State::Eq(band) => band.process(&mut x, p, ch),
                 State::Filter {
                     memory,
                     cutoff,

@@ -4,6 +4,14 @@
 
 ### Added
 
+- Parametric bus EQ (#70): `Effect::Eq(EqBand)` with `EqShape::{Peaking,
+  LowShelf, HighShelf}`, one band per chain slot. The audio-EQ-cookbook responses
+  of `Audio::filter`, run by a state-variable section whose frequency (10 Hz to
+  0.45 × the rate), `q` (0.1–18) and gain (±24 dB) follow the slot's per-sample
+  ramps. Static bands match offline filtering within 1e-5; 0 dB is transparent.
+  The shape is fixed at installation. `docs/parametric-eq.md` records the design,
+  tolerances, per-band cost and the listening fixtures.
+
 - Resonant bus filters (#129): `Effect::Resonant(ResonantFilter)` with
   `ResonantMode::{LowPass, HighPass, BandPass}` and `FilterSlope::{Db12, Db24}`.
   Topology-preserving state-variable sections whose cutoff (10 Hz to 0.45 × the
