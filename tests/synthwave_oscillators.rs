@@ -113,6 +113,26 @@ fn width_sweeps_stay_finite_bounded_and_free_of_clicks() {
             );
         }
     }
+    // Legato glides across four octaves with a fast full-depth sweep: the width
+    // state carries across notes and the edges stay smoothed.
+    let legato = |extra: &str| {
+        left(&render(&format!(
+            "tempo 120\ninstrument p wave=pulse voices=1 legato=on glide=150 {extra} adsr=0,0,100,0\nchannel a=@p l4 o1 c > > > c < < < c > > > c"
+        )))
+    };
+    let step = |s: &[f32]| {
+        s.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let (plain, swept) = (legato("lfo-pitch=5000,10"), legato("pw=30 lfo-pw=20000,45"));
+    assert!(swept.iter().all(|x| x.is_finite()));
+    assert!(
+        step(&swept) <= step(&plain) * 1.1,
+        "legato: {} vs {}",
+        step(&swept),
+        step(&plain)
+    );
     // The width stays within 5..95%: a full-depth sweep from 10% never cancels
     // the wave into silence.
     let s = left(&render(&held("wave=pulse pw=10 lfo-pw=2000,45")));

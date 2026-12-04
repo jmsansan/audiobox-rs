@@ -27,7 +27,8 @@
 ### Added
 
 - Synthwave oscillators (#121): pulse width (`pw`) with its own LFO (`lfo-pw`),
-  slew-limited so fast sweeps stay band-limited; a second oscillator per unison
+  slew-limited so its edges never cross backwards (PolyBLEP-smoothed, like
+  other pulses, through width and pitch jumps); a second oscillator per unison
   layer (`osc2`, with pitch, detune and level); and a square sub-oscillator one or
   two octaves down (`sub`, `sub-level`). Width and levels are also synth controls.
   Existing scores render the same bytes. `docs/synthwave-oscillators.md`
