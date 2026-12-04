@@ -36,7 +36,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::queue::{self, Consumer, Producer, PushError};
 use super::voice::Ramp;
@@ -45,11 +45,15 @@ use crate::math::{cos_turns, db_to_gain, exp, log2, sin_turns};
 use crate::{Error, ErrorCode, FadeCurve, Result};
 
 mod colour;
+mod convolution;
 mod filter;
 mod gate;
 mod multiband;
 pub use colour::{
     Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
+};
+pub use convolution::{
+    CONVOLUTION_BLOCK, Convolution, ImpulseId, MAX_IMPULSE_SECONDS, MAX_IMPULSES,
 };
 pub use filter::{EqBand, EqShape, FilterSlope, ResonantFilter, ResonantMode};
 pub use gate::{GATE_DETECTOR_FALL_MS, Gate};
@@ -245,6 +249,9 @@ pub enum Effect {
     Width {
         width: f32,
     },
+    /// Zero-latency convolution with an impulse response prepared by
+    /// [`MixerHandle::add_impulse`].
+    Convolution(Convolution),
 }
 
 #[derive(Clone, Copy)]
@@ -375,6 +382,11 @@ impl Effect {
                 within(width as f64, 0.0, 4.0)?;
                 s.values[0] = width as f64;
             }
+            Self::Convolution(c) => {
+                s.kind = 17;
+                s.values = widen(c.values()?);
+                s.capacity = c.impulse.index as f64;
+            }
         }
         Ok(s)
     }
@@ -436,6 +448,7 @@ enum State {
     Eq(Box<filter::Equalizer>),
     Gate(Box<gate::GateState>),
     Multiband(Box<multiband::MultibandState>),
+    Convolution(Box<convolution::ConvolutionState>),
     /// Mid/side, channel scope and width keep no state.
     Stereo,
     Filter {
@@ -506,7 +519,14 @@ impl Cache {
 }
 
 impl Chain {
-    fn new(effects: &[Effect], rate: u32, ch: usize, bus: BusId, buses: usize) -> Result<Self> {
+    fn new(
+        effects: &[Effect],
+        rate: u32,
+        ch: usize,
+        bus: BusId,
+        buses: usize,
+        impulses: &[Arc<convolution::Impulse>],
+    ) -> Result<Self> {
         if effects.len() > MAX_EFFECTS {
             return Err(Error::limit("Too many effects on a bus"));
         }
@@ -519,6 +539,12 @@ impl Chain {
             return Err(Error::invalid(
                 "Mid/side, channel and width stages need a stereo mixer",
             ));
+        }
+        if settings
+            .iter()
+            .any(|s| s.kind == 17 && s.capacity as usize >= impulses.len())
+        {
+            return Err(Error::invalid("Unknown impulse response"));
         }
         // Width works on left and right: refuse it inside an encoded section.
         // Mid/side modes cannot change later, so this holds for the chain's life.
@@ -578,6 +604,10 @@ impl Chain {
                         rate,
                     ))),
                     14..=16 => State::Stereo,
+                    17 => State::Convolution(Box::new(convolution::ConvolutionState::new(
+                        impulses[s.capacity as usize].clone(),
+                        ch,
+                    ))),
                     _ => State::Colour(colour::Processor::new(
                         s.kind,
                         rate,
@@ -598,7 +628,7 @@ impl Chain {
         self.nodes.get(slot).is_some_and(|n| {
             n.settings.kind == settings.kind
                 && (settings.kind != 3 || settings.capacity <= n.settings.capacity)
-                && (!matches!(settings.kind, 9..=11 | 13..=15)
+                && (!matches!(settings.kind, 9..=11 | 13..=15 | 17)
                     || settings.capacity == n.settings.capacity)
         })
     }
@@ -665,6 +695,7 @@ impl Node {
             }
             let kept = other.map(|c| std::mem::take(&mut x[c]));
             match &mut self.state {
+                State::Convolution(convolution) => convolution.process(&mut x, p),
                 State::Multiband(bands) => {
                     let mut lanes = [0.0; LANES];
                     let used = MAX_BANDS - 1 + 5 * MAX_BANDS;
@@ -827,6 +858,26 @@ pub(super) struct ControlEffects {
     returns: Consumer<Box<Edit>>,
     credits: Arc<AtomicUsize>,
     capacity: usize,
+    /// Prepared impulse responses, indexed by [`ImpulseId`].
+    impulses: Vec<Arc<convolution::Impulse>>,
+    /// This handle's tag in its impulse ids.
+    owner: u32,
+}
+impl ControlEffects {
+    /// Refuses impulse ids this handle did not issue.
+    fn check_impulses(&self, effects: &[Effect]) -> Result<()> {
+        for effect in effects {
+            let Effect::Convolution(c) = effect else {
+                continue;
+            };
+            if c.impulse.owner != self.owner || c.impulse.index as usize >= self.impulses.len() {
+                return Err(Error::invalid(
+                    "Unknown impulse response: ids belong to the handle that issued them",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 pub(super) fn create(capacity: usize, buses: usize) -> (AudioEffects, ControlEffects) {
     let (tx, rx) = queue::queue(capacity);
@@ -844,6 +895,11 @@ pub(super) fn create(capacity: usize, buses: usize) -> (AudioEffects, ControlEff
             returns: rx,
             credits: Arc::new(AtomicUsize::new(0)),
             capacity,
+            impulses: Vec::new(),
+            owner: {
+                static NEXT: AtomicU32 = AtomicU32::new(0);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
         },
     )
 }
@@ -886,6 +942,24 @@ impl MixerHandle {
     ) -> Result<()> {
         self.now().set_effect(bus, slot, effect, fade)
     }
+    /// Prepares an impulse response for [`Effect::Convolution`] on this mixer
+    /// (#72). Validation, conversion and the partition spectra happen here, off
+    /// the audio thread. The response needs the mixer's sample rate (use
+    /// `Audio::resample` first), one channel or the mixer's channel count, 1
+    /// frame to [`MAX_IMPULSE_SECONDS`] and finite samples. A handle holds at most
+    /// [`MAX_IMPULSES`]; they live as long as the handle.
+    pub fn add_impulse(&mut self, response: &crate::Audio) -> Result<ImpulseId> {
+        if self.effects.impulses.len() >= MAX_IMPULSES {
+            return Err(Error::limit("Too many impulse responses on this mixer"));
+        }
+        let impulse = convolution::Impulse::prepare(response, self.rate, self.channels)?;
+        let id = ImpulseId {
+            owner: self.effects.owner,
+            index: self.effects.impulses.len() as u32,
+        };
+        self.effects.impulses.push(Arc::new(impulse));
+        Ok(id)
+    }
 }
 impl Commands<'_> {
     pub fn set_effects(self, bus: BusId, effects: &[Effect]) -> Result<()> {
@@ -893,6 +967,7 @@ impl Commands<'_> {
             return Err(Error::invalid("Unknown bus"));
         }
         let fx = &self.handle.effects;
+        fx.check_impulses(effects)?;
         if fx.credits.load(Ordering::Acquire) >= fx.capacity {
             return Err(Error::limit(
                 "Poll mixer events before sending more effect chain edits",
@@ -904,6 +979,7 @@ impl Commands<'_> {
             self.handle.channels,
             bus,
             self.handle.buses.len() + 1,
+            &fx.impulses,
         )?;
         let chain = if effects.is_empty() {
             None
@@ -923,6 +999,9 @@ impl Commands<'_> {
         if bus.0 > self.handle.buses.len() || slot >= MAX_EFFECTS {
             return Err(Error::invalid("Unknown bus or effect slot"));
         }
+        self.handle
+            .effects
+            .check_impulses(std::slice::from_ref(&effect))?;
         let settings = effect.settings(self.handle.rate, bus, self.handle.buses.len() + 1)?;
         let (len, curve) = self.handle.frames(fade)?;
         self.handle.send(

@@ -21,6 +21,12 @@
 
 ### Added
 
+- Convolution (#72): `Effect::Convolution` convolves a bus with an impulse
+  response prepared by `MixerHandle::add_impulse` (mono or one per channel, up to
+  4 s at the mixer rate), with no latency (direct head, 256-tap overlap-save
+  partitions) and automatable mix and wet gain. `docs/convolution.md` documents
+  the design, precision and cost.
+
 - Multiband compression and mid/side (#135): `Effect::Multiband` (two to four
   bands on fourth-order Linkwitz-Riley crossovers that sum to a flat magnitude,
   with a compressor and gain per band, all automatable), and the stereo stages

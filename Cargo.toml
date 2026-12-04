@@ -183,3 +183,7 @@ required-features = ["synth"]
 [[example]]
 name = "routing_ramps"
 required-features = ["mixer"]
+
+[[example]]
+name = "convolution"
+required-features = ["mixer", "synth"]
