@@ -10,7 +10,8 @@
 //! a cubic soft curve. Neither suppresses aliasing by default; saturation can
 //! oversample 2x or 4x, with a fixed latency. [`ResonantFilter`] sections take
 //! their cutoff and resonance from the ramps on every sample and keep their state;
-//! so do [`EqBand`]s with their frequency, `q` and gain.
+//! so do [`EqBand`]s with their frequency, `q` and gain. A [`Gate`] opens on its
+//! key's peak and closes into a downward expander after its hold.
 //! Parameter smoothing does not remove their intentional waveform discontinuities.
 //!
 //! Named buses run in combined audio/sidechain dependency order, effects before the bus fader.
@@ -43,10 +44,12 @@ use crate::{Error, ErrorCode, FadeCurve, Result};
 
 mod colour;
 mod filter;
+mod gate;
 pub use colour::{
     Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
 };
 pub use filter::{EqBand, EqShape, FilterSlope, ResonantFilter, ResonantMode};
+pub use gate::{GATE_DETECTOR_FALL_MS, Gate};
 
 /// Maximum effects per bus, including the master.
 pub const MAX_EFFECTS: usize = 16;
@@ -191,12 +194,14 @@ pub enum Effect {
     Resonant(ResonantFilter),
     /// One parametric EQ band: a peaking bell or a low or high shelf.
     Eq(EqBand),
+    /// Gate and downward expander, keyed from its input or another bus.
+    Gate(Gate),
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Settings {
     kind: u8,
-    values: [f64; 6],
+    values: [f64; 8],
     key: Option<usize>,
     capacity: f64,
 }
@@ -204,7 +209,7 @@ impl Effect {
     fn settings(self, rate: u32, bus: BusId, buses: usize) -> Result<Settings> {
         let mut s = Settings {
             kind: 0,
-            values: [0.0; 6],
+            values: [0.0; 8],
             key: None,
             capacity: 0.0,
         };
@@ -226,20 +231,15 @@ impl Effect {
                 ] {
                     within(v as f64, lo, hi)?;
                 }
-                s.values = [
+                s.values = widen([
                     c.threshold_db as f64,
                     c.ratio as f64,
                     c.attack_ms as f64,
                     c.release_ms as f64,
                     c.makeup_db as f64,
                     c.depth as f64,
-                ];
-                if let Some(key) = c.sidechain {
-                    if key.0 == 0 || key == bus || key.0 >= buses {
-                        return Err(Error::invalid("Sidechain needs another named bus"));
-                    }
-                    s.key = Some(key.0);
-                }
+                ]);
+                s.key = key(c.sidechain, bus, buses)?;
             }
             Self::Delay(d) => {
                 s.kind = 3;
@@ -248,14 +248,14 @@ impl Effect {
                 within(time, 1.0 / rate as f64, d.max_seconds)?;
                 within(d.feedback as f64, -(0.99f32 as f64), 0.99f32 as f64)?;
                 within(d.mix as f64, 0.0, 1.0)?;
-                s.values = [
+                s.values = widen([
                     time * rate as f64,
                     d.feedback as f64,
                     d.mix as f64,
                     0.0,
                     0.0,
                     0.0,
-                ];
+                ]);
                 s.capacity = d.max_seconds * rate as f64;
             }
             Self::Reverb(r) => {
@@ -263,45 +263,50 @@ impl Effect {
                 within(r.decay_seconds as f64, 0.05, 20.0)?;
                 within(r.damping as f64, 0.0, 0.99f32 as f64)?;
                 within(r.mix as f64, 0.0, 1.0)?;
-                s.values = [
+                s.values = widen([
                     r.decay_seconds as f64,
                     r.damping as f64,
                     r.mix as f64,
                     0.0,
                     0.0,
                     0.0,
-                ];
+                ]);
             }
             Self::Chorus(c) => {
                 s.kind = 5;
-                s.values = c.values(rate)?;
+                s.values = widen(c.values(rate)?);
             }
             Self::Flanger(f) => {
                 s.kind = 6;
-                s.values = f.values(rate)?;
+                s.values = widen(f.values(rate)?);
             }
             Self::Phaser(p) => {
                 s.kind = 7;
-                s.values = p.values(rate)?;
+                s.values = widen(p.values(rate)?);
             }
             Self::Bitcrusher(b) => {
                 s.kind = 8;
-                s.values = b.values()?;
+                s.values = widen(b.values()?);
             }
             Self::Saturation(d) => {
                 s.kind = 9;
-                s.values = d.values()?;
+                s.values = widen(d.values()?);
                 s.capacity = d.factor()? as f64;
             }
             Self::Resonant(f) => {
                 s.kind = 10;
-                s.values = f.values(rate)?;
+                s.values = widen(f.values(rate)?);
                 s.capacity = f.shape();
             }
             Self::Eq(band) => {
                 s.kind = 11;
-                s.values = band.values(rate)?;
+                s.values = widen(band.values(rate)?);
                 s.capacity = band.shape_code();
+            }
+            Self::Gate(g) => {
+                s.kind = 12;
+                s.values = g.values()?;
+                s.key = key(g.sidechain, bus, buses)?;
             }
         }
         Ok(s)
@@ -313,6 +318,17 @@ impl Effect {
 pub(super) fn top_frequency(rate: u32) -> f64 {
     let top = rate as f64 * 0.45;
     top.max(top as f32 as f64)
+}
+fn key(sidechain: Option<BusId>, bus: BusId, buses: usize) -> Result<Option<usize>> {
+    match sidechain {
+        Some(key) if key.0 == 0 || key == bus || key.0 >= buses => {
+            Err(Error::invalid("Sidechain needs another named bus"))
+        }
+        key => Ok(key.map(|k| k.0)),
+    }
+}
+fn widen(v: [f64; 6]) -> [f64; 8] {
+    [v[0], v[1], v[2], v[3], v[4], v[5], 0.0, 0.0]
 }
 /// The one-pole TPT coefficient `g / (1 + g)` of a first-order filter. Validation
 /// accepts the `f32` just above 0.45 × the rate; it is clamped to that bound.
@@ -337,13 +353,14 @@ pub(super) struct Chain {
 }
 struct Node {
     settings: Settings,
-    ramps: [Ramp; 6],
+    ramps: [Ramp; 8],
     state: State,
 }
 enum State {
     Colour(colour::Processor),
     Resonant(Box<filter::Resonant>),
     Eq(Box<filter::Equalizer>),
+    Gate(Box<gate::GateState>),
     Filter {
         memory: [f64; 8],
         cutoff: f64,
@@ -459,6 +476,7 @@ impl Chain {
                     },
                     10 => State::Resonant(Box::new(filter::Resonant::new(s.capacity, rate))),
                     11 => State::Eq(Box::new(filter::Equalizer::new(s.capacity, rate))),
+                    12 => State::Gate(Box::new(gate::GateState::new(rate))),
                     _ => State::Colour(colour::Processor::new(
                         s.kind,
                         rate,
@@ -487,7 +505,12 @@ impl Chain {
         // Delay capacity belongs to preparation, not parameter automation.
         n.settings.key = settings.key;
         for (r, value) in n.ramps.iter_mut().zip(settings.values) {
-            r.retarget(clock, value, len, curve);
+            // A settled lane already at its target, such as the unused lanes of
+            // an effect with fewer settings, stays constant instead of
+            // evaluating a flat fade curve every frame.
+            if r.changing(clock) || r.value(clock) != value {
+                r.retarget(clock, value, len, curve);
+            }
         }
     }
 }
@@ -497,6 +520,17 @@ impl Node {
         let kind = self.settings.kind;
         for (i, frame) in out.chunks_exact_mut(ch).enumerate() {
             let p = self.ramps.map(|r| r.value(clock + i as u64));
+            // Linked peak of the key frame, or of this effect's input.
+            let peak = |key: Option<&[f32]>, x: &[f64; 8]| {
+                if let Some(key) = key {
+                    key[i * ch..i * ch + ch]
+                        .iter()
+                        .map(|&v| finite(v as f64).abs())
+                        .fold(0.0, f64::max)
+                } else {
+                    x[..ch].iter().map(|v| v.abs()).fold(0.0, f64::max)
+                }
+            };
             let mut x = [0.0; 8];
             for c in 0..ch {
                 x[c] = finite(frame[c] as f64);
@@ -505,6 +539,12 @@ impl Node {
                 State::Colour(processor) => processor.process(&mut x, p, rate, ch),
                 State::Resonant(filter) => filter.process(&mut x, p, ch),
                 State::Eq(band) => band.process(&mut x, p, ch),
+                State::Gate(gate) => {
+                    let g = gate.gain(peak(key, &x), p);
+                    for s in &mut x[..ch] {
+                        *s *= g;
+                    }
+                }
                 State::Filter {
                     memory,
                     cutoff,
@@ -528,14 +568,7 @@ impl Node {
                     attack,
                     release,
                 } => {
-                    let peak = if let Some(key) = key {
-                        key[i * ch..i * ch + ch]
-                            .iter()
-                            .map(|&v| finite(v as f64).abs())
-                            .fold(0.0, f64::max)
-                    } else {
-                        x[..ch].iter().map(|v| v.abs()).fold(0.0, f64::max)
-                    };
+                    let peak = peak(key, &x);
                     let threshold = threshold.get(p[0], db_to_gain);
                     let reduction = if peak > threshold {
                         crate::math::exp2(log2(threshold / peak) * (1.0 - 1.0 / p[1]))

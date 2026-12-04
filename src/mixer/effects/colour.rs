@@ -344,7 +344,7 @@ impl Processor {
             _ => Self::Saturation,
         }
     }
-    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 6], rate: u32, channels: usize) {
+    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 8], rate: u32, channels: usize) {
         match self {
             Self::ModDelay {
                 ring,
@@ -494,7 +494,7 @@ impl Oversampler {
             high_at: 0,
         }
     }
-    fn process(&mut self, x: &mut [f64; 8], p: [f64; 6], channels: usize) {
+    fn process(&mut self, x: &mut [f64; 8], p: [f64; 8], channels: usize) {
         let drive = db_to_gain(p[0]);
         let gain = db_to_gain(p[1]);
         let l = self.factor;

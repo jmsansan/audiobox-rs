@@ -167,3 +167,7 @@ required-features = ["mixer", "synth"]
 [[example]]
 name = "parametric_eq"
 required-features = ["mixer", "synth"]
+
+[[example]]
+name = "gate"
+required-features = ["mixer", "synth"]

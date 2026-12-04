@@ -173,7 +173,7 @@ impl Resonant {
             state: [[[0.0; 5]; 2]; 8],
         }
     }
-    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 6], channels: usize) {
+    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 8], channels: usize) {
         // Nonlinear ramps between valid endpoints can cross a bound; clamp them.
         let cutoff = p[0].clamp(MIN_CUTOFF, self.rate * 0.45);
         let q = p[1].clamp(MIN_Q, MAX_Q);
@@ -331,7 +331,7 @@ impl Equalizer {
             state: [[0.0; 5]; 8],
         }
     }
-    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 6], channels: usize) {
+    pub(super) fn process(&mut self, x: &mut [f64; 8], p: [f64; 8], channels: usize) {
         // Nonlinear ramps between valid endpoints can cross a bound; clamp them.
         let params = [
             p[0].clamp(MIN_CUTOFF, self.rate * 0.45),
