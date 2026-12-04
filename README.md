@@ -1395,12 +1395,13 @@ independent, so their combined polling order need not follow frame order.
 `LowPass` and `HighPass` are first-order (6 dB/octave, -3 dB at cutoff).
 `Effect::Resonant(ResonantFilter)` adds resonant low-, high- and band-pass filters
 at 12 or 24 dB/octave, built from state-variable sections that stay stable while
-cutoff (10 Hz to 0.45 × the rate) and `q` (0.5–20) sweep every sample; gain at
-the cutoff is `q`, so 0.7071 is Butterworth and 20 a +26 dB peak. Mode and slope
+cutoff (10 Hz to 0.45 × the rate) and `q` (0.5–20) sweep every sample. For low-
+and high-pass the gain at the cutoff is `q`, so 0.7071 is Butterworth and 20 a
++26 dB peak; a band-pass keeps unity gain at its centre. Mode and slope
 are fixed at installation; see [the measurements](docs/resonant-filters.md).
 `Effect::Eq(EqBand)` is one parametric EQ band (peaking bell, low or high shelf)
-with the responses of `Audio::filter`, its frequency, `q` and gain (±24 dB)
-ramping every sample; stack bands in a chain for a multi-band EQ. See
+with the responses of `Audio::filter`, its frequency, `q` (up to 18 for a bell,
+1 for a shelf) and gain (±24 dB) ramping every sample; stack bands in a chain for a multi-band EQ. See
 [the measurements and costs](docs/parametric-eq.md).
 The hard-knee compressor
 links stereo peak detection; attack/release are exponential time constants, and

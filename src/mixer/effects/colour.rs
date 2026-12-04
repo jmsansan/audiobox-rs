@@ -173,7 +173,7 @@ impl Default for Phaser {
 }
 impl Phaser {
     pub(super) fn values(self, rate: u32) -> Result<[f64; 6]> {
-        within(self.centre_hz as f64, 1.0, rate as f64 * 0.45)?;
+        within(self.centre_hz as f64, 1.0, super::top_frequency(rate))?;
         within(self.depth_octaves as f64, 0.0, 4.0)?;
         feedback_range(self.feedback)?;
         within(self.stereo_phase as f64, 0.0, 1.0)?;
