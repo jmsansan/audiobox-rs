@@ -1,5 +1,8 @@
 use super::{Parsed, Pos};
-use crate::synth::{Envelope, FilterMode, Instrument, Lfo, LfoRate, Synthwave, VoiceFilter};
+use crate::synth::{
+    Duty, Envelope, FilterMode, Instrument, Lfo, LfoRate, SecondOscillator, SubOscillator,
+    Synthwave, VoiceFilter, Waveform,
+};
 use std::collections::BTreeSet;
 
 pub(super) fn is_key(key: &str) -> bool {
@@ -19,6 +22,13 @@ pub(super) fn is_key(key: &str) -> bool {
             | "keytrack"
             | "filter-adsr"
             | "filter-env"
+            | "pw"
+            | "osc2"
+            | "osc2-pitch"
+            | "osc2-detune"
+            | "osc2-level"
+            | "sub"
+            | "sub-level"
     ) || key.starts_with("lfo-")
 }
 fn number(s: &str, pos: Pos) -> Parsed<i64> {
@@ -78,6 +88,10 @@ pub(super) fn apply(
     let mut filter = VoiceFilter::default();
     let mut filter_mode = None;
     let mut filter_option = None;
+    let mut osc2 = SecondOscillator::default();
+    let (mut osc2_wave, mut osc2_option) = (None, None);
+    let mut sub = SubOscillator::default();
+    let (mut sub_octaves, mut sub_option) = (None, None);
     let mut seen = BTreeSet::new();
     for (key, value, pos) in options {
         if !seen.insert(key.clone()) {
@@ -141,6 +155,33 @@ pub(super) fn apply(
             }
             "lfo-amplitude" => wide.amplitude_lfo = Some(lfo(&value, pos, 100)?),
             "lfo-pan" => wide.pan_lfo = Some(lfo(&value, pos, 100)?),
+            "pw" => wide.pulse_width = Some(range(5, 95)? as u8),
+            "lfo-pw" => wide.pulse_width_lfo = Some(lfo(&value, pos, 45)?),
+            "osc2" => {
+                osc2_wave = Some(match value.as_str() {
+                    "pulse" => Waveform::Pulse(Duty::Half),
+                    "saw" => Waveform::Sawtooth,
+                    "triangle" => Waveform::Triangle,
+                    _ => return Err(pos.syntax("Expected pulse, saw or triangle")),
+                })
+            }
+            "osc2-pitch" => {
+                osc2.semitones = range(-24, 24)? as i8;
+                osc2_option = Some(pos);
+            }
+            "osc2-detune" => {
+                osc2.cents = range(-100, 100)? as i8;
+                osc2_option = Some(pos);
+            }
+            "osc2-level" => {
+                osc2.level = range(0, 100)? as u8;
+                osc2_option = Some(pos);
+            }
+            "sub" => sub_octaves = Some(range(1, 2)? as u8),
+            "sub-level" => {
+                sub.level = range(0, 100)? as u8;
+                sub_option = Some(pos);
+            }
             _ => return Err(pos.syntax("Unknown synthwave key")),
         }
     }
@@ -149,6 +190,18 @@ pub(super) fn apply(
         wide.filter = Some(filter);
     } else if let Some(pos) = filter_option {
         return Err(pos.invalid("Filter parameters need filter=MODE"));
+    }
+    if let Some(wave) = osc2_wave {
+        osc2.waveform = wave;
+        wide.osc2 = Some(osc2);
+    } else if let Some(pos) = osc2_option {
+        return Err(pos.invalid("Second-oscillator parameters need osc2=WAVE"));
+    }
+    if let Some(octaves) = sub_octaves {
+        sub.octaves = octaves;
+        wide.sub = Some(sub);
+    } else if let Some(pos) = sub_option {
+        return Err(pos.invalid("sub-level needs sub=OCTAVES"));
     }
     wide.validate().map_err(|e| first.wrap(e))?;
     instrument.synthwave = Some(wide);

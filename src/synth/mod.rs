@@ -261,6 +261,15 @@
 //! or `beats,numerator,denominator,depth`. [`Lfo`] documents units/bounds. These sine
 //! LFOs follow total output frames (including loops, unless
 //! [`RenderOptions::periodic_loops`]) and reset only with the synth.
+//!
+//! Oscillators (#121): `pw` (5..=95) sets the width of every pulse oscillator of
+//! the voice and `lfo-pw` sweeps it (depth 0..=45 points, the width staying within
+//! 5..=95%); both need a pulse oscillator. `osc2=pulse|saw|triangle` adds a second
+//! oscillator per unison layer, with `osc2-pitch` (-24..=24 semitones),
+//! `osc2-detune` (-100..=100 cents) and `osc2-level` (0..=100 percent, default
+//! 100). `sub=1|2` adds a square sub-oscillator that many octaves down, with
+//! `sub-level` (0..=100, default 50). Both mix before the filter; see
+//! [`SecondOscillator`], [`SubOscillator`] and `docs/synthwave-oscillators.md`.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
@@ -478,7 +487,10 @@ mod render;
 mod score;
 mod synthwave;
 mod wave;
-pub use synthwave::{FilterMode, Lfo, LfoRate, Synthwave, VoiceFilter};
+pub use synthwave::{
+    FilterMode, Lfo, LfoRate, MAX_PULSE_WIDTH, MIN_PULSE_WIDTH, SecondOscillator, SubOscillator,
+    Synthwave, VoiceFilter,
+};
 
 pub use parse::ParseError;
 pub use render::{RenderOptions, Synth};

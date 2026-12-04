@@ -160,6 +160,10 @@ impl Plan {
                     CutoffLfoDepth => Some(s.cutoff_lfo?.depth as f64),
                     AmplitudeLfoDepth => Some(s.amplitude_lfo?.depth as f64),
                     PanLfoDepth => Some(s.pan_lfo?.depth as f64),
+                    PulseWidth => Some(s.pulse_width? as f64),
+                    PulseWidthLfoDepth => Some(s.pulse_width_lfo?.depth as f64),
+                    Osc2Level => Some(s.osc2?.level as f64),
+                    SubLevel => Some(s.sub?.level as f64),
                     _ => None,
                 }
             }

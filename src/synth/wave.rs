@@ -126,6 +126,8 @@ pub struct Oscillator {
     phase: u64,
     lfsr: Lfsr,
     aliasing: Aliasing,
+    /// The last width of [`Oscillator::next_moving_pulse`], NaN before the first.
+    width: f64,
 }
 impl Oscillator {
     pub(super) fn phase_offset(&mut self, turns: f64) {
@@ -136,6 +138,7 @@ impl Oscillator {
             phase: 0,
             lfsr: Lfsr::new(NoiseMode::Long),
             aliasing,
+            width: f64::NAN,
         }
     }
     /// Returns the sample at the current phase, in -1..=1 for naive waveforms, then
@@ -165,6 +168,42 @@ impl Oscillator {
             0.5
         };
         self.tone(Shape::Pulse(duty), frequency, sample_rate)
+    }
+    /// A band-limited pulse whose width may move every sample (#121). The width
+    /// follows `width` (clamped to 0.01..=0.99) but moves at most half the phase
+    /// increment per sample, so the falling edge always advances through the
+    /// phase and is smoothed at the speed it actually crosses; a fast sweep on a
+    /// low note is slowed rather than turned into unsmoothed steps. A constant
+    /// width gives the same samples as [`Oscillator::next_pulse`].
+    pub(super) fn next_moving_pulse(
+        &mut self,
+        width: f64,
+        frequency: f64,
+        sample_rate: u32,
+    ) -> f64 {
+        let target = if width.is_finite() {
+            width.clamp(0.01, 0.99)
+        } else {
+            0.5
+        };
+        let rate = sample_rate.max(1) as f64;
+        let increment = (clamp_frequency(frequency, rate) / rate * ONE as f64).round() as u64;
+        let dt = increment as f64 / ONE as f64;
+        let (d, edge) = if self.width.is_nan() {
+            (target, dt)
+        } else {
+            let limit = dt * 0.5;
+            let moved = (target - self.width).clamp(-limit, limit);
+            (self.width + moved, dt - moved)
+        };
+        self.width = d;
+        let t = (self.phase & FRACTION) as f64 / ONE as f64;
+        self.phase = (self.phase & FRACTION) + increment;
+        let mut value = if t < d { 1.0 } else { -1.0 };
+        if self.aliasing == Aliasing::BandLimited && dt > 0.0 {
+            value += poly_blep(t, dt) - poly_blep(wrap(t - d), edge);
+        }
+        value
     }
     /// Separate fixed register clock for opt-in period-table noise.
     pub(super) fn clocked_noise(&mut self, mode: NoiseMode, clock: f64, sample_rate: u32) -> f64 {

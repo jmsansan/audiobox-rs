@@ -374,6 +374,13 @@ impl Instrument {
                     "Synthwave requires a melodic waveform without chip/drum sources",
                 ));
             }
+            if (wide.pulse_width.is_some() || wide.pulse_width_lfo.is_some())
+                && !wide.has_pulse(self.waveform)
+            {
+                return Err(Error::invalid(
+                    "Pulse width needs a pulse oscillator: wave=pulse or a pulse osc2",
+                ));
+            }
         }
         if let Some(chip) = &self.chip {
             chip.validate(self.waveform)?;
