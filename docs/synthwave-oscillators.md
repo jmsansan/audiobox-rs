@@ -56,7 +56,12 @@ sample with random pitch jumps, plus width steps across the whole range, sweeps
 into and out of the clamp, glides and vibrato. They check that the output stays
 within ±1, that no adjacent-sample change exceeds a smoothed edge's 1.5 (an
 unsmoothed full-scale step is 2), and that every corrected sample lies next to
-an edge of the naive pulse.
+an edge of the naive pulse. That last check uses increments up to 0.02 turns
+per sample, where the edges are several samples apart (an interval that crosses
+both edges legitimately corrects a sample without a sign change). It starts
+from the second sample: like every oscillator, the first sample treats the
+phase as already moving at the current increment, so it may carry the lobe of
+an edge just before the start.
 
 ## Second oscillator
 

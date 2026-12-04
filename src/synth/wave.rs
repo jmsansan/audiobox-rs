@@ -516,6 +516,11 @@ mod tests {
             assert!(step <= 1.5 + 1e-9, "{step}");
             // Corrections only next to an actual edge: the naive pulse, with the
             // same widths, changes sign on one side of every corrected sample.
+            // This holds here because the edges are several samples apart
+            // (increments up to 0.02, widths 5..95%); an interval crossing both
+            // edges corrects a sample without a sign change. The first sample
+            // is skipped: like every oscillator, it treats the phase as already
+            // moving at the current increment.
             let naive = moving_with(Aliasing::Naive, plan.iter().copied());
             for n in 1..naive.len() - 1 {
                 if (samples[n] - naive[n]).abs() > 1e-12 {
