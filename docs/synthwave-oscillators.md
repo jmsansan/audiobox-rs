@@ -32,29 +32,31 @@ silence, so the clamp keeps the wave audible at any depth.
 
 **Band-limiting.** Pulses use PolyBLEP edges, as before, with the same policy:
 aliasing is strongly reduced, not removed. When the width moves, the falling
-edge moves through the phase; an edge moving faster than the phase would cross
-backwards and leave an unsmoothed step (a click). A moving pulse therefore
-follows its target width at no more than half of both phase increments around
-each sample, the one that led to it and the next. The edge always advances,
-even across a pitch jump.
+edge moves through the phase. An edge that crossed the phase while moving, or
+crossed it backwards, would get a correction for the wrong speed or none,
+leaving a partial or unsmoothed step (a click). A moving pulse therefore never
+moves its width near the edge: the width **holds while the falling edge is
+within two phase increments of the phase**. Elsewhere it moves towards its
+target by at most half of both increments around the sample (the one that led
+to it and the next), which cannot bring the edge into the correction zone or
+across the phase. Every crossing happens at a fixed width at the phase's own
+speed, so both edges are corrected with the exact increments around them,
+through width and pitch jumps alike. (Fixed-duty oscillators keep their existing
+single-increment edges, and their bytes.)
 
-Each edge's correction uses the speed at which it crossed and the speed at
-which it will cross. The second is predicted from the remaining distance to the
-target plus the target's last change, which is exact for a held width and close
-for a smooth LFO. Where the two lobes overlap near Nyquist they add, so the
-correction stays continuous. The rising edge of a width-controlled pulse also
-uses both phase increments, so a pitch jump does not leave half a correction.
-(Fixed-duty oscillators keep their existing single-increment edges, and their
-bytes.)
+The cost is a small lag. The width pauses for about four samples per period and
+moves at most half an increment per sample, so a fast, deep sweep on a low note
+is slowed: at 48 kHz a C1 pulse needs about 55 ms to cross the full 5 to 95%
+range. Above a quarter of the sample rate the hold zone covers the whole period
+and the width holds. A constant width at a constant pitch gives the same
+samples as the fixed duty: `pw=25` renders the bytes of `duty=25`.
 
-The tests check finite, bounded output and adjacent-sample changes no larger
-than a smoothed edge's (1.5 for a full-scale step, against 2 for an unsmoothed
-one) through width steps across the whole range, pitch and width jumps at
-every phase, sweeps into and out of the clamp, glides and vibrato. In practice
-the limit only binds for fast, deep sweeps on low notes: at 48 kHz a C1 pulse
-needs about 55 ms to cross the full 5 to 95% range. Elsewhere the width follows
-its LFO exactly. A constant width at a constant pitch gives the same samples as
-the fixed duty: `pw=25` renders the bytes of `duty=25`.
+The unit tests in `src/synth/wave.rs` feed the oscillator random widths every
+sample with random pitch jumps, plus width steps across the whole range, sweeps
+into and out of the clamp, glides and vibrato. They check that the output stays
+within ±1, that no adjacent-sample change exceeds a smoothed edge's 1.5 (an
+unsmoothed full-scale step is 2), and that every corrected sample lies next to
+an edge of the naive pulse.
 
 ## Second oscillator
 
@@ -94,8 +96,9 @@ cutoff and LFO-depth controls:
 | `ControlParameter::Osc2Level` | `osc2-level` | 0..=100 | `osc2` |
 | `ControlParameter::SubLevel` | `sub-level` | 0..=100 | `sub` |
 
-A pulse-width control is slew-limited like the LFO, so a stepped width glides
-over a few samples instead of stepping unsmoothed.
+A pulse-width control moves like the LFO (held near the edge, slew-limited
+elsewhere), so a stepped width glides over a few samples instead of stepping
+unsmoothed.
 
 ## Cost
 

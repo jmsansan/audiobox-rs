@@ -416,4 +416,4 @@ channel bass=@bass l4 o2 a g f e";
     assert!(audio.channel_data(0).unwrap().iter().all(|x| x.is_finite()));
     assert_eq!(hash(&audio), PINNED);
 }
-const PINNED: u64 = 1559082247204186652;
+const PINNED: u64 = 2656586684037728598;

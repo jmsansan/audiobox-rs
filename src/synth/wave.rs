@@ -128,8 +128,6 @@ pub struct Oscillator {
     aliasing: Aliasing,
     /// The last width of [`Oscillator::next_moving_pulse`], NaN before the first.
     width: f64,
-    /// The last target width given to it, NaN before the first.
-    target: f64,
     /// The phase increment, in turns, that led to the current phase in
     /// [`Oscillator::next_moving_pulse`], NaN before the first sample.
     advanced: f64,
@@ -144,7 +142,6 @@ impl Oscillator {
             lfsr: Lfsr::new(NoiseMode::Long),
             aliasing,
             width: f64::NAN,
-            target: f64::NAN,
             advanced: f64::NAN,
         }
     }
@@ -177,15 +174,16 @@ impl Oscillator {
         self.tone(Shape::Pulse(duty), frequency, sample_rate)
     }
     /// A band-limited pulse whose width may move every sample (#121). The width
-    /// follows `width` (clamped to 0.01..=0.99) but moves per sample at most half
-    /// of both the phase increment that led to this sample and the next one, so
-    /// the falling edge always advances through the phase, even across pitch
-    /// jumps; a fast sweep on a low note is slowed rather than turned into
-    /// unsmoothed steps. The edge's correction uses the speed at which it
-    /// crossed (behind) and the speed it will cross at if the width keeps moving
-    /// the same way (ahead), and both lobes add where they overlap near Nyquist.
-    /// At a constant width and pitch it gives the same samples as
-    /// [`Oscillator::next_pulse`].
+    /// follows `width` (clamped to 0.01..=0.99), but holds while the falling edge
+    /// is within two phase increments of the phase, and elsewhere moves per
+    /// sample at most half of both the increment that led to this sample and
+    /// the next one. So the edge never crosses backwards, and every crossing
+    /// happens at a fixed width, at the phase's own speed: both PolyBLEP lobes
+    /// of both edges use the exact increments around the crossing, through
+    /// width and pitch jumps alike. A fast sweep on a low note is slowed; above
+    /// a quarter of the sample rate the edge zone covers the whole period and
+    /// the width holds. At a constant width and pitch it gives the same
+    /// samples as [`Oscillator::next_pulse`].
     pub(super) fn next_moving_pulse(
         &mut self,
         width: f64,
@@ -205,31 +203,29 @@ impl Oscillator {
         } else {
             self.advanced
         };
-        let (d, behind) = if self.width.is_nan() {
-            (target, advanced)
+        let t = (self.phase & FRACTION) as f64 / ONE as f64;
+        let d = if self.width.is_nan() {
+            target
         } else {
-            let limit = advanced.min(dt) * 0.5;
-            let moved = (target - self.width).clamp(-limit, limit);
-            (self.width + moved, advanced - moved)
+            // The width holds while the falling edge is within two increments
+            // of the phase, so every crossing happens at a fixed width and
+            // exactly the phase's speed. Elsewhere it moves at most half of
+            // either increment, so it cannot reach the edge zone's inner part
+            // or cross the phase.
+            let u = wrap(t - self.width);
+            if u >= 1.0 - 2.0 * dt || u < 2.0 * advanced {
+                self.width
+            } else {
+                let limit = advanced.min(dt) * 0.5;
+                self.width + (target - self.width).clamp(-limit, limit)
+            }
         };
-        // The next move, if the target keeps its last change and the pitch
-        // holds: the rest of the way plus that change, up to the limit. Exact
-        // for a held target, close for a smooth LFO.
-        let trend = if self.target.is_nan() {
-            0.0
-        } else {
-            target - self.target
-        };
-        self.target = target;
-        let next = (target + trend - d).clamp(-dt * 0.5, dt * 0.5);
-        let ahead = dt - next;
         self.width = d;
         self.advanced = dt;
-        let t = (self.phase & FRACTION) as f64 / ONE as f64;
         self.phase = (self.phase & FRACTION) + increment;
         let mut value = if t < d { 1.0 } else { -1.0 };
-        if self.aliasing == Aliasing::BandLimited && dt > 0.0 {
-            value += edge_residual(t, advanced, dt) - edge_residual(wrap(t - d), behind, ahead);
+        if self.aliasing == Aliasing::BandLimited {
+            value += edge_residual(t, advanced, dt) - edge_residual(wrap(t - d), advanced, dt);
         }
         value
     }
@@ -375,7 +371,10 @@ mod tests {
     /// Renders a moving pulse at a 1 Hz rate, so frequencies are turns per
     /// sample, from per-sample (width, frequency) pairs.
     fn moving(plan: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
-        let mut osc = Oscillator::new(Aliasing::BandLimited);
+        moving_with(Aliasing::BandLimited, plan)
+    }
+    fn moving_with(aliasing: Aliasing, plan: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
+        let mut osc = Oscillator::new(aliasing);
         // A sample rate of 2^20 keeps the frequency resolution fine.
         let rate = 1 << 20;
         plan.map(|(w, f)| osc.next_moving_pulse(w, f * rate as f64, rate))
@@ -473,11 +472,59 @@ mod tests {
         for (name, plan) in cases {
             let samples = moving(plan.into_iter());
             assert!(
-                samples.iter().all(|s| s.is_finite() && s.abs() <= 1.5),
+                samples
+                    .iter()
+                    .all(|s| s.is_finite() && s.abs() <= 1.0 + 1e-9),
                 "{name}"
             );
             let step = largest_step(&samples);
-            assert!(step <= 1.55, "{name}: {step}");
+            assert!(step <= 1.5 + 1e-9, "{name}: {step}");
+        }
+    }
+
+    #[test]
+    fn arbitrary_width_and_pitch_changes_never_leave_an_unsmoothed_step() {
+        // The review's case: a width held, then two jumps right at an edge.
+        let plan = [0.25, 0.25, 0.25, 0.25, 0.5, 0.1, 0.1, 0.1, 0.1];
+        let samples = moving(plan.iter().map(|&w| (w, 1.0 / 16.0)));
+        assert!(largest_step(&samples) <= 1.5 + 1e-9, "{samples:?}");
+        // Random targets every sample and random pitch jumps, from many starts.
+        let mut state = 0x9e37_79b9u32;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f64 / u32::MAX as f64
+        };
+        for _ in 0..50 {
+            let mut f = 0.002 + 0.018 * random();
+            let plan: Vec<(f64, f64)> = (0..4000)
+                .map(|_| {
+                    if random() < 0.01 {
+                        f = 0.002 + 0.018 * random();
+                    }
+                    (0.05 + 0.9 * random(), f)
+                })
+                .collect();
+            let samples = moving(plan.iter().copied());
+            assert!(
+                samples
+                    .iter()
+                    .all(|s| s.is_finite() && s.abs() <= 1.0 + 1e-9)
+            );
+            let step = largest_step(&samples);
+            assert!(step <= 1.5 + 1e-9, "{step}");
+            // Corrections only next to an actual edge: the naive pulse, with the
+            // same widths, changes sign on one side of every corrected sample.
+            let naive = moving_with(Aliasing::Naive, plan.iter().copied());
+            for n in 1..naive.len() - 1 {
+                if (samples[n] - naive[n]).abs() > 1e-12 {
+                    assert!(
+                        naive[n - 1] != naive[n] || naive[n] != naive[n + 1],
+                        "a correction away from any edge at {n}"
+                    );
+                }
+            }
         }
     }
 
