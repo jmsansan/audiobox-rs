@@ -207,8 +207,9 @@ impl Impulse {
 /// The partition work is spread over the frames: while a block plays, the
 /// partitions that use only completed blocks accumulate into `pending`, a few
 /// per frame; the frame that completes the block adds just its own spectrum
-/// against the second partition, and transforms the sum back. So no render call
-/// carries a whole block of partition work.
+/// against the second partition, and transforms the sum back. A render call's
+/// partition work is in proportion to its frames, plus two transforms per
+/// completed block.
 pub(super) struct ConvolutionState {
     impulse: Arc<Impulse>,
     channels: usize,

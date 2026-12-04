@@ -174,7 +174,12 @@ fn input_resuming_just_after_a_tail_matches_direct_convolution() {
     // points where the tail and then the stored block spectra fall silent.
     let taps = room(1000, 17);
     let response = Audio::new(vec![taps.clone()], RATE).unwrap();
-    for gap in (1000..1000 + 3 * 256 + 64).step_by(37) {
+    // Every gap one frame apart around the first skipped block (skipping is
+    // armed at the block end where the input has been silent for 1512 frames,
+    // frame 1535, and the next block starts at 1536), and a coarser sweep.
+    let around = 1528..1544;
+    let sweep = (1000..1000 + 3 * 256 + 64).step_by(37);
+    for gap in around.chain(sweep) {
         let mut x = vec![0.0f32; gap + 1];
         x[0] = 1.0;
         x[gap] = 1.0;

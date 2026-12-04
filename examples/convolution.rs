@@ -198,7 +198,8 @@ fn main() -> Result<()> {
     }
     // Cost: the best of three runs over 4 s of the loop in 512-frame calls, so
     // other load counts less; and the longest 128-frame call (2.7 ms of audio),
-    // which carries a whole block of partition work.
+    // which carries its share of the spread partition work and, when it
+    // completes a block, that block's two transforms per channel.
     let span = 4 * rate as usize;
     let mut report = String::from("response,frames,seconds_per_second,longest_128_frame_call_ms\n");
     for (name, response) in [

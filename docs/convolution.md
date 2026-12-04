@@ -72,9 +72,11 @@ two 512-point transforms and one complex multiply-add per partition and bin. At
 48 kHz a 4 s response has 750 partitions. The partition work is **spread over
 the frames**: while a block plays, the partitions that need only completed
 blocks accumulate a few per frame, and the frame completing a block adds only
-the newest block against one partition and transforms the sum back. No render
-call carries a whole block of partition work, so short callbacks stay close to
-the average cost.
+the newest block against one partition and transforms the sum back (two
+512-point transforms per channel). A render call's partition work is thus in
+proportion to its frames, plus those transforms for each block it completes: a
+call shorter than a block no longer carries a whole block of partition work, so
+short callbacks stay close to the average cost.
 
 A channel whose input has been exactly silent for the response's length skips
 the head, and after two more blocks the partition work too, until sound
