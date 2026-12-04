@@ -877,16 +877,17 @@ impl Mixer {
                     let at = first + i as u64;
                     let pause = bus.pause.value(at);
                     let gain = bus.gain.value(at) * pause;
+                    let balance = node.pan.value(at);
                     for (c, sample) in frame.iter_mut().enumerate() {
                         if pre {
                             graph.pre[i * ch + c] = (*sample as f64 * pause) as f32;
                         }
-                        let pan = if node.pan == 0.0 {
+                        let pan = if balance == 0.0 {
                             1.0
                         } else if c == 0 {
-                            1.0 - node.pan.max(0.0)
+                            1.0 - balance.max(0.0)
                         } else {
-                            1.0 + node.pan.min(0.0)
+                            1.0 + balance.min(0.0)
                         };
                         *sample = (*sample as f64 * (gain * pan)) as f32;
                     }
@@ -910,8 +911,21 @@ impl Mixer {
                 } else {
                     &mut after[to - b - 1].buffer[..out.len()]
                 };
-                for (dest, &sample) in destination.iter_mut().zip(source) {
-                    *dest += (sample as f64 * edge.gain) as f32;
+                if edge.gain.changing(first) {
+                    let frames = destination
+                        .chunks_exact_mut(ch)
+                        .zip(source.chunks_exact(ch));
+                    for (i, (dest, source)) in frames.enumerate() {
+                        let gain = edge.gain.value(first + i as u64);
+                        for (dest, &sample) in dest.iter_mut().zip(source) {
+                            *dest += (sample as f64 * gain) as f32;
+                        }
+                    }
+                } else {
+                    let gain = edge.gain.value(first);
+                    for (dest, &sample) in destination.iter_mut().zip(source) {
+                        *dest += (sample as f64 * gain) as f32;
+                    }
                 }
             }
             if b == 0 {

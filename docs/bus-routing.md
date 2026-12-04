@@ -65,9 +65,31 @@ exclude both bus gain and bus pan, but include inserts and pause fades.
 
 Pan, mute, solo, main outputs and sends change immediately at the graph edit's
 frame. They have no implicit ramp, crossfade or delay compensation. Schedule an
-edit with `handle.at(frame).set_routing(...)`; use the existing ramped bus gain or
-pause APIs when a fade is needed. Routing edits retain insert history and tails;
-they do not reset effects. Like existing mixer gains, parallel paths can sum above
+edit with `handle.at(frame).set_routing(...)`. Routing edits retain insert history
+and tails; they do not reset effects.
+
+Two controls move values inside the active graph without replacing it (#119):
+
+- `set_bus_pan(bus, pan, fade)` moves a named bus's pan;
+- `set_send_gain(bus, destination, gain, fade)` moves the gain of the bus's send
+  to `destination`, keeping its pre- or post-fader tap.
+
+Both follow `set_bus_gain`: `handle.at(frame)` schedules them, the fade's curve
+(linear, equal-power or exponential) runs from the value reached at that frame to
+the target over the fade's length, a later command retargets from wherever the
+ramp is, and commands on the same frame apply in submission order. Values are
+evaluated per frame on the mixer clock, so the output does not depend on the
+render block size. Topology, voices, insert history, taps, mute/solo and sidechain
+keys are untouched, and rendering allocates nothing. Invalid values, the master or
+a missing bus, a send to itself, and nonzero pan on a mono mixer return an error
+before enqueue. A main output is not a send (its level is the bus gain). A command
+that finds no routing graph, or no such send, when it applies reports
+`MixerEvent::RoutingControlRejected(bus, ErrorCode::InvalidArgument)` and changes
+nothing. A later `set_routing` installs its own settings as constant values,
+ending ramps in progress; use ramped bus gain or pause for fades around graph
+edits. `tests/bus_control_ramps.rs` checks every curve against its formula at each
+frame, retargeting, equal-frame order, pre-fader taps, block-size invariance,
+rejection and allocation-free rendering. Like existing mixer gains, parallel paths can sum above
 full scale. Use appropriate headroom and the existing optional limiter.
 
 Mute silences that bus's outgoing audio and key, while its voices and effects

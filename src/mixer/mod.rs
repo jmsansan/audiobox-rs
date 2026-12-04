@@ -622,6 +622,9 @@ pub enum MixerEvent {
     RoutingApplied(RoutingId, u64),
     /// A graph conflicted with actual sidechain dependencies; prior state survives.
     RoutingRejected(RoutingId, ErrorCode),
+    /// A bus pan or send gain command found no such bus or send in the routing
+    /// graph when it applied; nothing changed.
+    RoutingControlRejected(BusId, ErrorCode),
     /// A whole music operation took effect at this output frame; a fade may continue.
     #[cfg(feature = "music")]
     MusicApplied(music::MusicId, u64),
@@ -650,6 +653,8 @@ enum Action {
     PauseBus(usize, u64, FadeCurve),
     ResumeBus(usize, u64, FadeCurve),
     BusGain(usize, f64, u64, FadeCurve),
+    BusPan(usize, f64, u64, FadeCurve),
+    SendGain(usize, usize, f64, u64, FadeCurve),
     StopAll(u64, FadeCurve),
 }
 struct Command {
@@ -1114,6 +1119,10 @@ impl Mixer {
             }
             Action::BusGain(bus, gain, len, curve) => {
                 self.buses[bus].gain.retarget(frame, gain, len, curve);
+            }
+            Action::BusPan(bus, pan, len, curve) => self.apply_bus_pan(frame, bus, pan, len, curve),
+            Action::SendGain(bus, destination, gain, len, curve) => {
+                self.apply_send_gain(frame, (bus, destination), gain, len, curve);
             }
             Action::StopAll(len, curve) => {
                 for slot in 0..self.voices.len() {

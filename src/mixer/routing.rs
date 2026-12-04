@@ -1,7 +1,8 @@
 //! Prepared, bounded audio routes between existing named buses.
 use super::effects::{self, Change};
 use super::queue::{self, Consumer, Producer, PushError};
-use super::{Action, BLOCK, BusId, Commands, Mixer, MixerEvent, MixerHandle};
+use super::voice::Ramp;
+use super::{Action, BLOCK, BusId, Commands, Fade, FadeCurve, Mixer, MixerEvent, MixerHandle};
 use crate::{Error, ErrorCode, Result};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -58,13 +59,17 @@ pub struct RoutingId(pub u64);
 
 pub(super) struct Edge {
     pub destination: usize,
-    pub gain: f64,
+    /// Linear gain on the mixer's frame clock; constant except for send ramps.
+    pub gain: Ramp,
     pub position: SendPosition,
     pub enabled: bool,
+    /// A `BusRouting::sends` entry, as opposed to a main output.
+    pub send: bool,
 }
 pub(super) struct Node {
     pub edges: Vec<Edge>,
-    pub pan: f64,
+    /// Linear stereo balance on the mixer's frame clock.
+    pub pan: Ramp,
     pub muted: bool,
     pub solo: bool,
     pub audible: bool,
@@ -98,12 +103,13 @@ impl Graph {
                     } else {
                         vec![Edge {
                             destination: 0,
-                            gain: 1.0,
+                            gain: Ramp::constant(1.0),
                             position: SendPosition::PostFader,
                             enabled: true,
+                            send: false,
                         }]
                     },
-                    pan: 0.0,
+                    pan: Ramp::constant(0.0),
                     muted: false,
                     solo: false,
                     audible: true,
@@ -132,19 +138,19 @@ impl Graph {
             }
             let node = &mut graph.nodes[b];
             node.edges.clear();
-            node.pan = setting.pan as f64;
+            node.pan = Ramp::constant(setting.pan as f64);
             node.muted = setting.muted;
             node.solo = setting.solo;
             let mut destinations = [false; 256];
-            for (destination, gain, position) in setting
+            for (destination, gain, position, send) in setting
                 .output
                 .iter()
-                .map(|d| (*d, 1.0, SendPosition::PostFader))
+                .map(|d| (*d, 1.0, SendPosition::PostFader, false))
                 .chain(
                     setting
                         .sends
                         .iter()
-                        .map(|s| (s.destination, s.gain, s.position)),
+                        .map(|s| (s.destination, s.gain, s.position, true)),
                 )
             {
                 let to = destination.0;
@@ -159,9 +165,10 @@ impl Graph {
                 destinations[to] = true;
                 node.edges.push(Edge {
                     destination: to,
-                    gain: gain as f64,
+                    gain: Ramp::constant(gain as f64),
                     position,
                     enabled: true,
+                    send,
                 });
             }
         }
@@ -270,8 +277,78 @@ impl MixerHandle {
     pub fn set_routing(&mut self, settings: &[BusRouting]) -> Result<RoutingId> {
         self.now().set_routing(settings)
     }
+    /// Moves a named bus's stereo balance (`BusRouting::pan`) to `pan` with `fade`,
+    /// without replacing the routing graph. See [`Commands::set_bus_pan`].
+    pub fn set_bus_pan(&mut self, bus: BusId, pan: f32, fade: Fade) -> Result<()> {
+        self.now().set_bus_pan(bus, pan, fade)
+    }
+    /// Moves the gain of `bus`'s existing send to `destination` to `gain` with
+    /// `fade`, without replacing the routing graph. See [`Commands::set_send_gain`].
+    pub fn set_send_gain(
+        &mut self,
+        bus: BusId,
+        destination: BusId,
+        gain: f32,
+        fade: Fade,
+    ) -> Result<()> {
+        self.now().set_send_gain(bus, destination, gain, fade)
+    }
 }
 impl Commands<'_> {
+    /// Moves a named bus's `BusRouting::pan` (-1..=1, linear balance) from its
+    /// current value to `pan`, over `fade` from this command's frame, like
+    /// [`Commands::set_bus_gain`]: the same curves, a later command retargets from
+    /// the value reached, and commands on the same frame apply in submission order.
+    /// Topology, effect and voice state, taps, mute, solo and sidechain keys are
+    /// untouched. A nonzero pan needs a stereo mixer. The bus must be in the routing
+    /// graph when the command applies; otherwise it is refused with
+    /// [`MixerEvent::RoutingControlRejected`] and nothing changes. A later
+    /// [`MixerHandle::set_routing`] installs its own settings as constant values,
+    /// ending ramps in progress.
+    pub fn set_bus_pan(self, bus: BusId, pan: f32, fade: Fade) -> Result<()> {
+        if bus.0 == 0 || bus.0 > self.handle.buses.len() {
+            return Err(Error::invalid("Bus pan needs an existing named bus"));
+        }
+        if !pan.is_finite()
+            || !(-1.0..=1.0).contains(&pan)
+            || (self.handle.channels != 2 && pan != 0.0)
+        {
+            return Err(Error::invalid(
+                "Bus pan must be -1..=1 and requires stereo when nonzero",
+            ));
+        }
+        let (len, curve) = self.handle.frames(fade)?;
+        self.handle
+            .send(self.frame, Action::BusPan(bus.0, pan as f64, len, curve))
+    }
+    /// Moves the gain of `bus`'s send to `destination` (a `BusRouting::sends`
+    /// entry, finite and nonnegative) to `gain`, with the timing and ordering of
+    /// [`Commands::set_bus_pan`]. Its tap position stays. A main output is not a
+    /// send: its level is the bus gain. If the routing graph has no such send when
+    /// the command applies, it is refused with
+    /// [`MixerEvent::RoutingControlRejected`] and nothing changes.
+    pub fn set_send_gain(
+        self,
+        bus: BusId,
+        destination: BusId,
+        gain: f32,
+        fade: Fade,
+    ) -> Result<()> {
+        let buses = self.handle.buses.len();
+        if bus.0 == 0 || bus.0 > buses || destination.0 > buses || destination == bus {
+            return Err(Error::invalid(
+                "A send needs an existing named source bus and another destination",
+            ));
+        }
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(Error::invalid("Send gain must be finite and nonnegative"));
+        }
+        let (len, curve) = self.handle.frames(fade)?;
+        self.handle.send(
+            self.frame,
+            Action::SendGain(bus.0, destination.0, gain as f64, len, curve),
+        )
+    }
     pub fn set_routing(self, settings: &[BusRouting]) -> Result<RoutingId> {
         let control = &self.handle.routing;
         if control.credits.load(Ordering::Acquire) >= control.capacity {
@@ -306,6 +383,44 @@ impl Commands<'_> {
     }
 }
 impl Mixer {
+    pub(super) fn apply_bus_pan(
+        &mut self,
+        frame: u64,
+        bus: usize,
+        pan: f64,
+        len: u64,
+        curve: FadeCurve,
+    ) {
+        match &mut self.routing.graph {
+            Some(graph) => graph.nodes[bus].pan.retarget(frame, pan, len, curve),
+            None => self.event(MixerEvent::RoutingControlRejected(
+                BusId(bus),
+                ErrorCode::InvalidArgument,
+            )),
+        }
+    }
+    pub(super) fn apply_send_gain(
+        &mut self,
+        frame: u64,
+        (bus, destination): (usize, usize),
+        gain: f64,
+        len: u64,
+        curve: FadeCurve,
+    ) {
+        let edge = self.routing.graph.as_mut().and_then(|graph| {
+            graph.nodes[bus]
+                .edges
+                .iter_mut()
+                .find(|e| e.send && e.destination == destination)
+        });
+        match edge {
+            Some(edge) => edge.gain.retarget(frame, gain, len, curve),
+            None => self.event(MixerEvent::RoutingControlRejected(
+                BusId(bus),
+                ErrorCode::InvalidArgument,
+            )),
+        }
+    }
     pub(super) fn apply_routing(&mut self, frame: u64, mut edit: Box<Edit>) {
         if let Some(order) = effects::topology(&self.buses, Change::Current, edit.graph.as_deref())
         {
