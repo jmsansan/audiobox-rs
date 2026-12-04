@@ -233,8 +233,15 @@ fn keyed_render_with(chunk: usize, gated: bool, with_snare: bool) -> Vec<f32> {
             (state as f32 / u32::MAX as f32 - 0.5) * (1.0 - i as f32 / 2400.0)
         })
         .collect();
+    // A 60 Hz parabolic sine, from basic arithmetic so the fixture is identical on
+    // every platform.
     let kick_tone: Vec<f32> = (0..2400)
-        .map(|i| (std::f32::consts::TAU * 60.0 * i as f32 / RATE as f32).sin() * 0.5)
+        .map(|i| {
+            let t = (60.0 * i as f64 / RATE as f64).fract();
+            let half = (2.0 * t).fract();
+            let sign = if t < 0.5 { 1.0 } else { -1.0 };
+            (sign * 4.0 * half * (1.0 - half) * 0.5) as f32
+        })
         .collect();
     if with_snare {
         play(&mut h, snare, drums);
@@ -367,7 +374,7 @@ fn deterministic_fixture() {
         }
     }
     assert_eq!(
-        hash, 0xfd14_6f1a_1a0d_6ab1,
+        hash, 0x080b_ae9e_a619_916d,
         "update the fixture hash: {hash:#x}"
     );
 }
@@ -430,4 +437,266 @@ fn validation() {
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad:?}");
     }
     h.set_effects(a, &[Effect::Gate(Gate::default())]).unwrap();
+}
+
+/// One automated lane: `from` until `start`, then a fade to `to` over `len` frames,
+/// evaluated as the mixer does (a falling ramp mirrors the curve).
+struct Lane {
+    from: f64,
+    to: f64,
+    start: u64,
+    len: u64,
+    curve: FadeCurve,
+}
+impl Lane {
+    fn at(&self, n: u64) -> f64 {
+        if n <= self.start {
+            return self.from;
+        }
+        if n >= self.start + self.len {
+            return self.to;
+        }
+        let t = (n - self.start) as f64 / self.len as f64;
+        let shape = |t: f64| match self.curve {
+            FadeCurve::Linear => t,
+            FadeCurve::Exponential => t * t,
+            _ => (t * std::f64::consts::FRAC_PI_2).sin(),
+        };
+        if self.to >= self.from {
+            self.from + (self.to - self.from) * shape(t)
+        } else {
+            self.to + (self.from - self.to) * shape(1.0 - t)
+        }
+    }
+}
+
+/// The gate's design, frame by frame, on a constant input `level`, with each
+/// setting given by `lanes` in `Gate` field order.
+fn gate_model(level: f64, frames: u64, lanes: &dyn Fn(u64) -> [f64; 7]) -> Vec<f64> {
+    let rate = RATE as f64;
+    let fall = (-1.0 / (0.010 * rate)).exp();
+    let (mut detector, mut open, mut hold, mut gain) = (0.0f64, false, 0.0, f64::NAN);
+    let coefficient = |ms: f64| {
+        if ms <= 0.0 {
+            0.0
+        } else {
+            (-1000.0 / (ms * rate)).exp()
+        }
+    };
+    (0..frames)
+        .map(|n| {
+            let [
+                threshold,
+                hysteresis,
+                range,
+                ratio,
+                attack,
+                hold_ms,
+                release,
+            ] = lanes(n);
+            detector = level.max(detector * fall);
+            let close = 10f64.powf((threshold - hysteresis) / 20.0);
+            if detector > 10f64.powf(threshold / 20.0) {
+                open = true;
+            }
+            if open {
+                if detector >= close {
+                    hold = 0.0;
+                } else {
+                    hold += 1.0;
+                    if hold > hold_ms * rate / 1000.0 {
+                        open = false;
+                    }
+                }
+            }
+            let floor = 10f64.powf(range / 20.0);
+            let target = if open || detector >= close {
+                1.0
+            } else {
+                (detector / close).powf(ratio - 1.0).max(floor)
+            };
+            let a = coefficient(if target > gain { attack } else { release });
+            gain = if gain.is_nan() {
+                target
+            } else {
+                target + (gain - target) * a
+            };
+            level * gain
+        })
+        .collect()
+}
+
+/// Review regression: multi-frame ramps of all seven controls, with linear and
+/// exponential curves, follow the design sample by sample.
+#[test]
+fn every_control_ramps_sample_by_sample() {
+    let frames = 40_000u64;
+    let (mut m, mut h) = mono();
+    let at = |threshold, hysteresis, range, ratio, attack, hold, release| Gate {
+        threshold_db: threshold,
+        hysteresis_db: hysteresis,
+        range_db: range,
+        ratio,
+        attack_ms: attack,
+        hold_ms: hold,
+        release_ms: release,
+        sidechain: None,
+    };
+    let first = at(0.0, 0.0, -80.0, 100.0, 1.0, 0.0, 1.0);
+    let second = at(-12.0, 6.0, -80.0, 100.0, 20.0, 0.0, 1.0);
+    let third = at(0.0, 0.0, -40.0, 4.0, 20.0, 50.0, 100.0);
+    h.set_effects(BusId::MASTER, &[Effect::Gate(first)])
+        .unwrap();
+    for (frame, gate, curve) in [
+        (1000, second, FadeCurve::Linear),
+        (6000, third, FadeCurve::Exponential),
+    ] {
+        h.at(frame)
+            .set_effect(
+                BusId::MASTER,
+                0,
+                Effect::Gate(gate),
+                Fade {
+                    seconds: 2000.0 / RATE as f64,
+                    curve,
+                },
+            )
+            .unwrap();
+    }
+    play(&mut h, vec![0.5f32; frames as usize], BusId::MASTER);
+    let mut out = vec![0.0f32; frames as usize];
+    m.render(&mut out);
+    let values = |g: Gate| {
+        [
+            g.threshold_db,
+            g.hysteresis_db,
+            g.range_db,
+            g.ratio,
+            g.attack_ms,
+            g.hold_ms,
+            g.release_ms,
+        ]
+        .map(|v| v as f64)
+    };
+    let (a, b, c) = (values(first), values(second), values(third));
+    let want = gate_model(0.5, frames, &|n| {
+        std::array::from_fn(|i| {
+            let (from, curve, start) = if n < 6000 {
+                (a[i], FadeCurve::Linear, 1000)
+            } else {
+                (b[i], FadeCurve::Exponential, 6000)
+            };
+            let to = if n < 6000 { b[i] } else { c[i] };
+            Lane {
+                from,
+                to,
+                start,
+                len: 2000,
+                curve,
+            }
+            .at(n)
+        })
+    });
+    for (n, (&got, &want)) in out.iter().zip(&want).enumerate() {
+        assert!(
+            (got as f64 - want).abs() < 1e-6,
+            "frame {n}: {got} vs {want}"
+        );
+    }
+    // The path opened, held, released and settled on the gentler expander.
+    // Settled on a ratio-4 expander 6 dB under the closing level: 0.5 · 0.5³.
+    assert!(out[5000] > 0.48 && (out[39_999] - 0.0625).abs() < 2e-3);
+}
+
+/// Review regression: an equal-power ramp of the threshold to its bound, then a
+/// retarget during the fade, move the opening frame as designed.
+#[test]
+fn threshold_ramps_follow_equal_power_and_retargets() {
+    let opens = |retarget: bool| {
+        let (mut m, mut h) = mono();
+        let gate = |threshold_db| Gate {
+            threshold_db,
+            hysteresis_db: 0.0,
+            ..instant()
+        };
+        h.set_effects(BusId::MASTER, &[Effect::Gate(gate(0.0))])
+            .unwrap();
+        let fade = |frames: f64| Fade {
+            seconds: frames / RATE as f64,
+            curve: FadeCurve::EqualPower,
+        };
+        h.at(1000)
+            .set_effect(BusId::MASTER, 0, Effect::Gate(gate(-96.0)), fade(4800.0))
+            .unwrap();
+        if retarget {
+            h.at(1100)
+                .set_effect(BusId::MASTER, 0, Effect::Gate(gate(0.0)), fade(1000.0))
+                .unwrap();
+        }
+        play(&mut h, vec![0.5f32; 8000], BusId::MASTER);
+        let mut out = vec![0.0f32; 8000];
+        m.render(&mut out);
+        out.iter().position(|&v| v > 0.49)
+    };
+    // Falling from 0 to -96 dB, the ramp mirrors the curve: the threshold is
+    // -96·(1 - sin(π/2·(1 - t))) and crosses -6.02 dB at the first frame past t.
+    let level = 20.0 * 0.5f64.log10();
+    let t = 1.0 - (1.0 - level / -96.0).asin() / std::f64::consts::FRAC_PI_2;
+    let want = 1000 + (t * 4800.0).floor() as usize + 1;
+    assert_eq!(opens(false), Some(want));
+    // Retargeted back to 0 dB from about -0.3 dB before reaching the input level:
+    // it never opens.
+    assert_eq!(opens(true), None);
+}
+
+/// Review regressions: a key bus with no output and no sends opens the gate
+/// without being heard, and once the key falls silent a ratio near 1 still reaches
+/// the floor instead of stalling on a subnormal detector.
+#[test]
+fn a_silent_key_with_no_output_reaches_the_floor() {
+    let render = |gated: bool| {
+        let (mut m, mut h) = Mixer::new(MixerConfig {
+            sample_rate: RATE,
+            channels: 1,
+            limiter: None,
+            buses: vec!["pad".into(), "key".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let pad = h.bus("pad").unwrap();
+        let key = h.bus("key").unwrap();
+        h.set_routing(&[BusRouting {
+            output: None,
+            ..BusRouting::new(key)
+        }])
+        .unwrap();
+        if gated {
+            h.set_effects(
+                pad,
+                &[Effect::Gate(Gate {
+                    threshold_db: -20.0,
+                    hysteresis_db: 0.0,
+                    range_db: -80.0,
+                    ratio: 1.001,
+                    attack_ms: 0.0,
+                    hold_ms: 0.0,
+                    release_ms: 0.0,
+                    sidechain: Some(key),
+                })],
+            )
+            .unwrap();
+        }
+        play(&mut h, vec![0.25f32; 2 * RATE as usize], pad);
+        play(&mut h, vec![0.5f32; 480], key);
+        let mut out = vec![0.0f32; 2 * RATE as usize];
+        m.render(&mut out);
+        out
+    };
+    let dry = render(false);
+    let gated = render(true);
+    // Open while the key plays, and the key itself is not in the mix.
+    assert_eq!(gated[100], dry[100]);
+    // After 2 s of silence the detector is zero and the gain at the -80 dB floor.
+    let gain = gated[gated.len() - 1] as f64 / dry[dry.len() - 1] as f64;
+    assert!((gain - 1e-4).abs() < 1e-7, "gain {gain}");
 }

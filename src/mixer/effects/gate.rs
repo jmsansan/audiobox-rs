@@ -6,6 +6,10 @@ use crate::math::{db_to_gain, exp, exp2, log2};
 
 /// Time constant of the detector's fall, in seconds.
 pub(super) const DETECTOR_FALL: f64 = 0.010;
+/// Detector level (-200 dBFS) under which the key counts as silent: far below the
+/// lowest threshold, it ends the decay before it reaches subnormal numbers, where
+/// a ratio near 1 would hold the expander short of its floor indefinitely.
+const DETECTOR_SILENCE: f64 = 1e-10;
 
 /// A gate and downward expander for a bus, keyed from its own input or from
 /// another named bus's output like [`super::Compressor`].
@@ -152,6 +156,9 @@ impl GateState {
         let hold_frames = p[5].clamp(0.0, 5000.0) * self.rate / 1000.0;
 
         self.detector = peak.max(self.detector * self.fall);
+        if self.detector < DETECTOR_SILENCE {
+            self.detector = 0.0;
+        }
         let open_level = self.open_level.get([threshold], |[t]| db_to_gain(t));
         let close_level = self
             .close_level

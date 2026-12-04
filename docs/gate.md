@@ -9,8 +9,13 @@ on the beat.
 
 - **Detector.** The linked peak of the key (the louder channel) drives one
   detector shared by every channel. It rises at once and falls with a 10 ms time
-  constant (`GATE_DETECTOR_FALL_MS`), so a gate opens on a transient's first sample
-  and does not chatter within a low-frequency cycle.
+  constant (`GATE_DETECTOR_FALL_MS`), so a gate opens on a transient's first sample.
+  Between peaks it falls about 4.3 dB over a 100 Hz half-cycle and 11 dB at 40 Hz.
+  The default hysteresis (6 dB) and hold (20 ms) ride over such gaps; with both at
+  zero, a key near the threshold can close the gate between its peaks, and keys
+  below 100 Hz need more of either.
+  Under -200 dBFS the detector counts as silent and is set to zero, so a closed
+  expander always reaches its floor once the key stops.
 - **Gate.** The gate opens when the detector rises above `threshold_db`, and stays
   open while it is at or above `threshold_db - hysteresis_db`. Once it falls under
   that closing level, the gate holds open for `hold_ms`, then closes. Hysteresis
@@ -36,8 +41,8 @@ clamped to them. Defaults: -40 dBFS, 6 dB, -80 dB, 100, 0.5 ms, 20 ms, 60 ms.
 
 - `sidechain: None` detects the gate's own input in the chain; `Some(bus)` detects
   that bus's output after its effects, gain and pause fade, as for the compressor.
-  A key bus routed with `BusRouting { output: None, .. }` is heard only by the
-  detector, not in the mix.
+  A key bus routed with `BusRouting { output: None, .. }` and no sends is heard only
+  by the detector, not in the mix; a send from it would still be audible.
 - Every numeric setting follows `MixerHandle::set_effect` ramps. Levels derived
   from the settings are cached and recomputed only on the samples where a setting
   changes.
@@ -68,6 +73,12 @@ clamped to them. Defaults: -40 dBFS, 6 dB, -80 dB, 100, 0.5 ms, 20 ms, 60 ms.
 - every parameter jumping between its bounds every 250 frames with 1-frame fades:
   finite, never louder than the input, each gain step within the 1 ms
   time constant's limit, and identical in chunks;
+- all seven controls ramping together over 2000 frames, with linear and then
+  exponential fades, against a frame-by-frame model of the design within 1e-6
+  over 40,000 frames; an equal-power threshold ramp to -96 dB opening on the
+  computed frame, and a retarget during that fade preventing it;
+- a key bus with no output opening the gate unheard, and a ratio-1.001 expander
+  reaching its -80 dB floor once the key has been silent;
 - a deterministic fixture hash and the validation of every bound.
 
 `tests/mixer_alloc.rs` installs a keyed gate and ramps its threshold while

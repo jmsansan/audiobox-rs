@@ -505,7 +505,12 @@ impl Chain {
         // Delay capacity belongs to preparation, not parameter automation.
         n.settings.key = settings.key;
         for (r, value) in n.ramps.iter_mut().zip(settings.values) {
-            r.retarget(clock, value, len, curve);
+            // A settled lane already at its target, such as the unused lanes of
+            // an effect with fewer settings, stays constant instead of
+            // evaluating a flat fade curve every frame.
+            if r.changing(clock) || r.value(clock) != value {
+                r.retarget(clock, value, len, curve);
+            }
         }
     }
 }

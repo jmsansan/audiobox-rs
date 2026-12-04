@@ -1404,10 +1404,10 @@ with the responses of `Audio::filter`, its frequency, `q` (up to 18 for a bell,
 1 for a shelf) and gain (±24 dB) ramping every sample; stack bands in a chain for a multi-band EQ. See
 [the measurements and costs](docs/parametric-eq.md).
 `Effect::Gate(Gate)` is a noise gate and downward expander, keyed from its input
-or from another bus: a peak detector (instant rise, 10 ms fall) opens it above
+or from another bus: a peak detector (instant rise, 10 ms fall time constant) opens it above
 `threshold_db`, hysteresis and `hold_ms` keep it from chattering, and when closed
 it expands downward by `ratio` to at most `range_db`. Route a key bus with
-`output: None` to key a gate without hearing the key; see
+`output: None` and no sends to key a gate without hearing the key; see
 [the design and measurements](docs/gate.md).
 The hard-knee compressor
 links stereo peak detection; attack/release are exponential time constants, and
