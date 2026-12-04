@@ -566,10 +566,10 @@ Rules:
   chaotic there, on this engine as on the instrument. Output stays bounded by the
   operator's own level.
 
-**Open, owned by the issue named:**
-
-- Loop laps: a free-running LFO or operator phase is not restarted at the loop
-  point (#136).
+**Loop laps:** without `key-sync`, operator phases run free across the loop
+point, and an LFO without `sync` follows the total rendered frames, so repeats of
+the loop start them at different phases. `RenderOptions::periodic_loops` (#136)
+makes every repeat replay the first one exactly.
 
 ## Aliasing
 

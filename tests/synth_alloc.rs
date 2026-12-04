@@ -159,10 +159,29 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
         },
     )
     .unwrap();
+    // Pluck voice limits that change on one track retire and restore slots.
+    let limits = Score::parse(
+        "tempo 240
+instrument wide pluck=on pluck-voices=3 pluck-release=400
+instrument narrow pluck=on pluck-voices=1 pluck-release=400
+channel g=@wide l16 o2 {c e g} L @narrow c @wide {d f a} @narrow o1 e",
+    )
+    .unwrap();
+    let mut limits_synth = Synth::new_stereo(
+        &limits,
+        48000,
+        &RenderOptions {
+            loops: None,
+            periodic_loops,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let mut buffer = vec![0.0f32; 480];
     COUNTING.set(true);
     for _ in 0..500 {
         pluck_synth.fill(&mut buffer);
+        limits_synth.fill(&mut buffer);
         fm_synth.fill(&mut buffer);
         synth.fill(&mut buffer);
         chip_synth.fill(&mut buffer);
@@ -171,6 +190,8 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
     }
     pluck_synth.reset();
     pluck_synth.fill(&mut buffer);
+    limits_synth.reset();
+    limits_synth.fill(&mut buffer);
     fm_synth.reset();
     fm_synth.fill(&mut buffer);
     synth.reset();

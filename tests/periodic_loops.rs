@@ -193,6 +193,43 @@ fn endless_incremental_rendering_is_periodic_in_any_chunking_and_after_reset() {
 }
 
 #[test]
+fn finite_loops_drain_their_tails_within_the_bound() {
+    for song in songs() {
+        let score = Score::parse(&song).unwrap();
+        for loops in [1, 3] {
+            let options = options(true, Some(loops));
+            let mut synth = Synth::new_stereo(&score, RATE, &options).unwrap();
+            let bound = synth.max_frames().unwrap() as usize;
+            let mut out = vec![0.0; 2 * (bound + 100)];
+            let mut written = 0;
+            for chunk in out.chunks_mut(2 * 37) {
+                written += synth.fill(chunk);
+                if synth.is_finished() {
+                    break;
+                }
+            }
+            assert!(
+                synth.is_finished() && written <= bound,
+                "{song}: {written} > {bound}"
+            );
+            let offline = score.render_stereo_with(RATE, &options).unwrap();
+            assert_eq!(offline.frames(), written, "{song}");
+            let (l, r) = (
+                offline.channel_data(0).unwrap(),
+                offline.channel_data(1).unwrap(),
+            );
+            let offline: Vec<f32> = l.iter().zip(r).flat_map(|(&l, &r)| [l, r]).collect();
+            assert_eq!(out[..2 * written], offline[..], "{song}: loops {loops}");
+            if loops == 1 {
+                // A single repeat restores nothing.
+                let free = score.render_stereo_with(RATE, &self::options(false, Some(1)));
+                assert_eq!(free.unwrap().frames(), written, "{song}");
+            }
+        }
+    }
+}
+
+#[test]
 fn mono_rendering_is_periodic_too() {
     for song in songs() {
         let score = Score::parse(&song).unwrap();

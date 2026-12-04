@@ -835,13 +835,15 @@ impl Synth {
                         ..*e
                     })
                     .collect();
+                // Only a second return restores, so fewer loops need no copy.
+                let restores = options.loops.is_none_or(|n| n >= 2);
                 Track {
                     events,
                     next: 0,
                     loop_next,
                     loop_carry,
                     // Copies of fresh voices, with pluck lines as long as the pool's.
-                    loop_state: if options.periodic_loops && loop_start < song_end {
+                    loop_state: if options.periodic_loops && restores && loop_start < song_end {
                         std::iter::once(Voice::new(options.aliasing))
                             .chain(poly.iter().cloned())
                             .collect()

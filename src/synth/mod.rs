@@ -355,10 +355,10 @@
 //! it ends, every channel continues from the loop point, or from the start if there
 //! is none. A note that sounds across the loop point restarts there.
 //!
-//! Repeats of the loop render the same samples when every sound in them restarts
-//! with its note and ends within the lap, as chip and wavetable sources, drums,
-//! plucked strings, synthwave oscillators, and FM operators with `key-sync` and LFOs
-//! with `sync` do. Some state runs free instead, so each repeat starts it at a
+//! Chip and wavetable sources, drums, plucked strings, synthwave oscillators, and
+//! FM operators with `key-sync` and LFOs with `sync` restart with every note.
+//! Repeats of the loop render the same samples when, beyond that, every envelope,
+//! tail, glide and voice allocation in them repeats too. Some state runs free instead, so each repeat starts it at a
 //! different phase unless the loop holds a whole number of its cycles: legacy
 //! `pulse`, `triangle`, `saw` and `noise` oscillators, FM operators without
 //! `key-sync`, FM LFOs without `sync`, and synthwave LFOs. State can also carry over
