@@ -79,7 +79,7 @@ rendering without allocation.
 
 `examples/resonant_filters.rs` measures a whole stereo render at 48 kHz (one
 playing voice plus the filter) in `report.csv`. On the development machine a
-render costs about 0.25% of a core with a static filter and about 0.7% while the
+render costs about 0.3% of a core with a static filter and about 0.6% while the
 cutoff sweeps, where coefficients are recomputed each sample. Both slopes cost
 about the same; the second section is a few multiplications.
 

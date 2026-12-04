@@ -89,6 +89,10 @@ fn rendering_allocates_and_frees_nothing() {
                     q: 8.0,
                     ..ResonantFilter::default()
                 }),
+                Effect::Eq(EqBand {
+                    gain_db: 6.0,
+                    ..EqBand::default()
+                }),
             ],
         )
         .unwrap();
@@ -113,6 +117,20 @@ fn rendering_allocates_and_frees_nothing() {
                 cutoff_hz: 12_000.0,
                 q: 0.5,
                 ..ResonantFilter::default()
+            }),
+            Fade::linear(0.05),
+        )
+        .unwrap();
+    handle
+        .at(10_001)
+        .set_effect(
+            music,
+            12,
+            Effect::Eq(EqBand {
+                frequency_hz: 150.0,
+                q: 4.0,
+                gain_db: -18.0,
+                ..EqBand::default()
             }),
             Fade::linear(0.05),
         )

@@ -1,0 +1,92 @@
+# Parametric bus EQ
+
+`Effect::Eq(EqBand)` (#70) is one parametric equalizer band in a bus effect chain:
+a peaking bell (`EqShape::Peaking`) or a low or high shelf (`LowShelf`,
+`HighShelf`). A multi-band EQ is several bands in one chain, so a bus holds at most
+`MAX_EFFECTS` (16) of them, and they can sit anywhere among the other effects.
+
+## Design
+
+The responses are the audio-EQ-cookbook (Robert Bristow-Johnson) ones that
+`Audio::filter` already applies offline with `FilterType::Peaking`, `Lowshelf` and
+`Highshelf`, with the same meaning of frequency, `q` and gain:
+
+- a bell has `gain_db` at `frequency_hz` and returns to 0 dB on both sides; `q` sets
+  its bandwidth, and boosts and cuts of the same size and `q` mirror each other;
+- a shelf has `gain_db` beyond `frequency_hz` (below it for a low shelf, above for a
+  high shelf), half of it in dB at `frequency_hz`, and 0 dB on the other side; `q`
+  sets the steepness of the transition, 0.7071 being the steepest without overshoot.
+
+Instead of the cookbook's direct-form biquad, each band runs one
+topology-preserving state-variable section (Andrew Simper's form) and mixes its
+input, band and low outputs. The transfer function is the same, but the structure
+keeps integrator states rather than past outputs, so frequency, `q` and gain can
+move every sample without the instability or bursts of a direct-form biquad whose
+coefficients change. The bilinear prewarp and the dB-to-amplitude conversion use
+constant-coefficient series local to the filters, accurate to 1e-13 and 1e-14,
+which keeps per-sample ramps cheap and every result deterministic.
+
+Ranges: frequency 10 Hz to 0.45 × the mixer rate, `q` 0.1 to 18, gain -24 to
++24 dB. Validation refuses values outside them; during a ramp the evaluated values
+are clamped to them, since a nonlinear fade curve can cross a bound between valid
+endpoints. A band at 0 dB passes its input unchanged, bit for bit.
+
+## Automation, reset and bypass
+
+- Frequency, `q` and gain follow `MixerHandle::set_effect` ramps like every other
+  effect parameter. Coefficients are recomputed on each sample where any of them
+  changes; a static band computes them once.
+- The shape is structural, prepared with the chain. A `set_effect` that changes it
+  is refused with `MixerEvent::EffectsRejected`, and the slot keeps its settings.
+- Parameter updates keep the band's state. Installing or replacing a chain
+  (`set_effects`) starts every band at rest. To bypass a band without a structural
+  edit, ramp its gain to 0 dB, which is then exactly transparent.
+- A band adds no latency. Its short tail continues after the bus's voices end and
+  freezes while the bus is paused, as for every effect.
+
+## Measurements
+
+`tests/parametric_eq.rs` checks:
+
+- steady-sine gain against the cookbook magnitude at 44.1, 48 and 96 kHz, for every
+  shape, at 100 Hz, 1 kHz, 2.5 kHz and 6 kHz with `q` from 0.3 to 18 and gains from
+  -24 to +24 dB, from two octaves below to two above: within 0.05 dB;
+- bell centres at their gain within 0.02 dB for `q` 0.5, 2 and 10; shelves at half
+  their gain at the corner within 0.02 dB, at their full gain two octaves beyond
+  within 0.1 dB and at 0 dB on the other side within 0.05 dB;
+- static bands against `Audio::filter` with the same settings on noise, at 44.1 and
+  48 kHz: every sample within 1e-5;
+- fast (100-frame) and slow (3000-frame) ramps of frequency, `q` and gain between
+  their bounds on two bands, with every fade curve, at 44.1 and 96 kHz: finite,
+  below the input peak times both bands' largest gains (twice, for overshoot), and
+  identical whole or in chunks of 1, 37 and 480 frames;
+- 0 dB transparency, a deterministic fixture hash, validation of every bound, and
+  the refusal of shape and effect-type changes.
+
+`tests/mixer_alloc.rs` installs a band and ramps it while rendering without
+allocation.
+
+## Cost
+
+`examples/parametric_eq.rs` measures a stereo render at 48 kHz (one playing voice
+and 0, 1, 4, 8 or 16 bands) and writes `report.csv`. On the development machine
+each band costs about 0.2% of a core when static and about 0.6% while it ramps,
+where the coefficients are recomputed each sample; 16 bands ramping together cost
+about 10%. Ramps are short in practice, so the static figure is the usual one.
+
+## Listening fixtures
+
+`cargo run --release --example parametric_eq --features mixer,synth` writes to
+`target/parametric-eq` a synthwave loop:
+
+- `flat.wav`: without EQ;
+- `shaped.wav`: a gentle four-band mix EQ (low shelf +4 dB at 90 Hz, bell -5 dB at
+  350 Hz, bell +3 dB at 3 kHz, high shelf +3 dB at 9 kHz);
+- `telephone.wav`: the same bands ramping over 6 s to a narrow "telephone" band
+  (shelves at -24 dB, bells boosting 1.2 and 2.2 kHz) and back, to hear the ramps.
+
+## Owner listening record
+
+| Date | Material | Finding |
+| --- | --- | --- |
+| | the fixtures above | pending |
