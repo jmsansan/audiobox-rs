@@ -74,9 +74,12 @@ the frames**: while a block plays, the partitions that need only completed
 blocks accumulate a few per frame, and the frame completing a block adds only
 the newest block against one partition and transforms the sum back (two
 512-point transforms per channel). A render call's partition work is thus in
-proportion to its frames, plus those transforms for each block it completes: a
-call shorter than a block no longer carries a whole block of partition work, so
-short callbacks stay close to the average cost.
+proportion to its frames, plus, for each block it completes, those transforms
+and one partition. Long responses gain the most: for the 4 s hall a short call
+carries a small share of a block's work. For a response of 257 to 512 taps there
+is a single partition, so the frame completing a block still does all of that
+block's partition work (a few microseconds), and short calls vary more around
+the average.
 
 A channel whose input has been exactly silent for the response's length skips
 the head, and after two more blocks the partition work too, until sound
