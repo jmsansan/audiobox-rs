@@ -114,6 +114,54 @@ that bus's inserts/effect clock once its fade finishes. A paused group gates its
 incoming audio but does not recursively freeze child voices; those children and
 their bypass sends keep advancing. Master pause freezes all voices and bus DSP.
 
+## Bus taps for stems
+
+`Mixer::render_with_taps(out, taps)` renders exactly like `render(out)` and also
+captures buses over the same frames (#120), for offline stems and alignment
+checks. Each `Tap` names a bus, a `TapPoint` and a caller-owned interleaved
+buffer as long as `out`; the call overwrites it from its start. Taps only read:
+the output, voices, inserts, sidechain keys, mute/solo selection and routes are
+those of a plain render, bit for bit. A tap with a bus of another mixer or a
+buffer of another length returns `InvalidArgument` before anything renders.
+
+```rust
+use audiobox::mixer::{BusId, Mixer, MixerConfig, Tap, TapPoint};
+
+let (mut mixer, handle) = Mixer::new(MixerConfig {
+    buses: vec!["lead".into()],
+    ..Default::default()
+})?;
+let lead = handle.bus("lead").unwrap();
+let mut out = vec![0.0; 512 * mixer.channels()];
+let (mut stem, mut mix) = (vec![0.0; out.len()], vec![0.0; out.len()]);
+mixer.render_with_taps(&mut out, &mut [
+    Tap { bus: lead, point: TapPoint::PostFader, out: &mut stem },
+    Tap { bus: BusId::MASTER, point: TapPoint::PreFader, out: &mut mix },
+])?;
+# Ok::<(), audiobox::Error>(())
+```
+
+- `PreFader` reads a named bus where a pre-fader send does: its summed input after
+  inserts and the pause fade, before gain and pan.
+- `PostFader` reads it where its main output does: after gain and pan.
+- On the master, `PreFader` is the final mix before the master gain and
+  `PostFader` the mix after it, before the limiter (which `out` includes).
+
+Named bus taps exclude the master gain and pause. They read a bus before routing
+gates its outputs: a muted bus still captures its own signal, which its routes no
+longer carry. A bus that a solo leaves off every selected path discards its input
+(see below), so its taps capture silence, while a destination's taps hear only the
+routes that reach it. Without a routing graph, every bus is its own stem of the
+master: a named bus's post-fader tap is its signal at its gain and pause.
+
+Frame zero of every tap is the first frame of `out`, whatever the internal segment
+boundaries; taps are identical across render block sizes. Rendering with taps
+allocates nothing, takes no lock and costs one copy per tap, plus one gain pass per
+pre-fader tap. `tests/bus_taps.rs` checks the output against plain renders on the
+flat, insert/sidechain/saturation and routed paths, block-size invariance, each
+placement against gain, pan, pause and master-gain ramps, the pre-limiter master,
+mute and solo, invalid taps and allocation-free rendering.
+
 ## Solo and sidechains
 
 With no solo bus, all routes and directly assigned voices are eligible. With one

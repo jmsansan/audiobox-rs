@@ -831,7 +831,13 @@ pub(super) fn topology(
 impl Mixer {
     /// Opt-in audio graph: inserts run once on summed input, then pre/post-fader
     /// routes feed destinations in the combined audio/detector topological order.
-    pub(super) fn mix_routing(&mut self, first: u64, out: &mut [f32]) {
+    pub(super) fn mix_routing(
+        &mut self,
+        first: u64,
+        out: &mut [f32],
+        taps: &mut [super::Tap<'_>],
+        at: usize,
+    ) {
         use super::routing::SendPosition;
         let graph = self.routing.graph.as_mut().unwrap();
         let ch = self.channels;
@@ -873,6 +879,7 @@ impl Mixer {
                     }
                 }
                 bus.effect_clock += frames as u64;
+                super::tap_pre(taps, b, at, buffer, &bus.pause, first, ch);
                 for (i, frame) in buffer.chunks_exact_mut(ch).enumerate() {
                     let at = first + i as u64;
                     let pause = bus.pause.value(at);
@@ -892,6 +899,8 @@ impl Mixer {
                         *sample = (*sample as f64 * (gain * pan)) as f32;
                     }
                 }
+                // Taps read the bus before mute and solo gate its routes.
+                super::tap_post(taps, b, at, buffer);
                 if node.muted || !node.audible {
                     buffer.fill(0.0);
                     if pre {
@@ -988,7 +997,13 @@ impl Mixer {
     }
 
     /// Effects and routing for a segment, using post-effect/post-fader key buses.
-    pub(super) fn mix_effects(&mut self, first: u64, out: &mut [f32]) {
+    pub(super) fn mix_effects(
+        &mut self,
+        first: u64,
+        out: &mut [f32],
+        taps: &mut [super::Tap<'_>],
+        at: usize,
+    ) {
         let ch = self.channels;
         let frames = out.len() / ch;
         let master_paused = self.buses[0].paused;
@@ -1027,6 +1042,7 @@ impl Mixer {
                     }
                 }
                 bus.effect_clock += frames as u64;
+                super::tap_pre(taps, b, at, buffer, &bus.pause, first, ch);
                 for (i, frame) in buffer.chunks_exact_mut(ch).enumerate() {
                     let at = first + i as u64;
                     let gain = bus.gain.value(at) * bus.pause.value(at);
@@ -1034,6 +1050,7 @@ impl Mixer {
                         *sample = (*sample as f64 * gain) as f32;
                     }
                 }
+                super::tap_post(taps, b, at, buffer);
             }
             if b == 0 {
                 out.copy_from_slice(buffer);

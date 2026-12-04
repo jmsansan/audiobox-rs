@@ -291,6 +291,32 @@ impl BusId {
     pub const MASTER: BusId = BusId(0);
 }
 
+/// Where a [`Tap`] reads its bus (#120).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TapPoint {
+    /// After the bus's inserts and pause fade, before its gain and pan: what a
+    /// pre-fader send reads. On [`BusId::MASTER`], the mix before the master gain.
+    PreFader,
+    /// After the bus's gain and pan: what its main output reads. On
+    /// [`BusId::MASTER`], the final mix before the limiter.
+    #[default]
+    PostFader,
+}
+
+/// A read-only capture of one bus over the frames of a
+/// [`Mixer::render_with_taps`] (#120). Taps read the bus after its inputs, so
+/// a destination hears only the routes that reach it, and a bus a solo leaves out
+/// of every path discards its input and captures silence. Mute gates only the
+/// routes and key out of a bus: a muted bus still captures its own signal. Named
+/// bus taps exclude the master gain and pause.
+#[derive(Debug)]
+pub struct Tap<'a> {
+    pub bus: BusId,
+    pub point: TapPoint,
+    /// Interleaved frames in the mixer's channel layout, as long as the output.
+    pub out: &'a mut [f32],
+}
+
 /// Which part of a sound repeats.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Loop {
@@ -920,6 +946,32 @@ impl Mixer {
     /// Renders the next `out.len() / channels` frames into the interleaved `out`.
     /// Allocates nothing, takes no lock and does not block.
     pub fn render(&mut self, out: &mut [f32]) {
+        self.render_tapped(out, &mut []);
+    }
+
+    /// Renders like [`render`](Self::render) and also captures each tap over the
+    /// same frames (#120). Taps only read: the output, voices, effects, detector
+    /// keys, mute/solo and routing are exactly those of a plain render. Each tap's
+    /// `out` must be as long as `out`; it is overwritten from its start, and is
+    /// silent where its bus is paused. Allocates nothing, takes no lock and does
+    /// not block. With an invalid tap, nothing is rendered.
+    pub fn render_with_taps(&mut self, out: &mut [f32], taps: &mut [Tap<'_>]) -> Result<()> {
+        for tap in taps.iter() {
+            if tap.bus.0 >= self.buses.len() {
+                return Err(Error::invalid("tap bus is not a bus of this mixer"));
+            }
+            if tap.out.len() != out.len() {
+                return Err(Error::invalid("tap length differs from the output's"));
+            }
+        }
+        self.render_tapped(out, taps);
+        Ok(())
+    }
+
+    fn render_tapped(&mut self, out: &mut [f32], taps: &mut [Tap<'_>]) {
+        for tap in taps.iter_mut() {
+            tap.out.fill(0.0);
+        }
         let ch = self.channels;
         let frames = out.len() / ch;
         out.fill(0.0);
@@ -953,7 +1005,7 @@ impl Mixer {
             }
             let from = (cursor - start) as usize * ch;
             let to = (stop - start) as usize * ch;
-            self.mix(cursor, &mut out[from..to]);
+            self.mix(cursor, &mut out[from..to], taps, from);
             cursor = stop;
         }
         if let Some(limiter) = &mut self.limiter {
@@ -1341,7 +1393,8 @@ impl Mixer {
         self.voices[slot] = Some(voice);
     }
 
-    fn mix(&mut self, first: u64, out: &mut [f32]) {
+    /// Mixes one segment; `taps` capture it at sample `at` of their buffers.
+    fn mix(&mut self, first: u64, out: &mut [f32], taps: &mut [Tap<'_>], at: usize) {
         self.select_physical(first);
         let ch = self.channels;
         let frames = out.len() / ch;
@@ -1371,10 +1424,13 @@ impl Mixer {
         self.retire_done();
         let end = first + frames as u64;
         if self.routing.graph.is_some() {
-            self.mix_routing(first, out);
+            self.mix_routing(first, out, taps, at);
         } else if self.buses.iter().any(|bus| bus.effects.is_some()) {
-            self.mix_effects(first, out);
+            self.mix_effects(first, out, taps, at);
         } else {
+            if !taps.is_empty() {
+                self.tap_plain(first, frames, taps, at);
+            }
             let (master, master_pause) = (self.buses[0].gain, self.buses[0].pause);
             for (b, bus) in self.buses.iter().enumerate() {
                 let constant = !bus.gain.changing(first)
@@ -1401,6 +1457,8 @@ impl Mixer {
                     }
                 }
             }
+            // The master's post-fader tap is the mix before the limiter.
+            tap_post(taps, 0, at, out);
         }
         // Segments end where pause fades do, so a bus's voices freeze from here.
         for bus in &mut self.buses {
@@ -1507,6 +1565,99 @@ fn bus_gain(bus: usize, gain: &Ramp, master: &Ramp, frame: u64) -> f64 {
         master.value(frame)
     } else {
         gain.value(frame) * master.value(frame)
+    }
+}
+
+impl Mixer {
+    /// Pre-fader taps and named buses' post-fader taps for the mix without effects
+    /// or routing, where each bus reaches the master through its gain and pause.
+    /// The master's post-fader tap is copied from the mix itself.
+    fn tap_plain(&self, first: u64, frames: usize, taps: &mut [Tap<'_>], at: usize) {
+        let ch = self.channels;
+        let len = frames * ch;
+        let master_pause = &self.buses[0].pause;
+        for tap in taps.iter_mut() {
+            let b = tap.bus.0;
+            let tap_out = &mut tap.out[at..at + len];
+            match (b, tap.point) {
+                (0, TapPoint::PostFader) => {}
+                (0, TapPoint::PreFader) => {
+                    for (b, bus) in self.buses.iter().enumerate() {
+                        let frames = tap_out
+                            .chunks_exact_mut(ch)
+                            .zip(bus.buffer.chunks_exact(ch));
+                        for (i, (tap, frame)) in frames.enumerate() {
+                            let at = first + i as u64;
+                            let mut g = master_pause.value(at);
+                            if b != 0 {
+                                g *= bus.gain.value(at) * bus.pause.value(at);
+                            }
+                            for (t, &s) in tap.iter_mut().zip(frame) {
+                                *t += (s as f64 * g) as f32;
+                            }
+                        }
+                    }
+                }
+                (b, point) => {
+                    let bus = &self.buses[b];
+                    let frames = tap_out
+                        .chunks_exact_mut(ch)
+                        .zip(bus.buffer.chunks_exact(ch));
+                    for (i, (tap, frame)) in frames.enumerate() {
+                        let at = first + i as u64;
+                        let mut g = bus.pause.value(at);
+                        if point == TapPoint::PostFader {
+                            g *= bus.gain.value(at);
+                        }
+                        for (t, &s) in tap.iter_mut().zip(frame) {
+                            *t = (s as f64 * g) as f32;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bus `b`'s taps at `point`, as their segment of `len` samples from sample `at`.
+fn taps_of<'t>(
+    taps: &'t mut [Tap<'_>],
+    b: usize,
+    point: TapPoint,
+    at: usize,
+    len: usize,
+) -> impl Iterator<Item = &'t mut [f32]> {
+    taps.iter_mut()
+        .filter(move |t| t.bus.0 == b && t.point == point)
+        .map(move |t| &mut t.out[at..at + len])
+}
+
+/// Writes `buffer` through the bus pause, the pre-fader signal, to bus `b`'s
+/// pre-fader taps, exactly as a pre-fader send computes it.
+fn tap_pre(
+    taps: &mut [Tap<'_>],
+    b: usize,
+    at: usize,
+    buffer: &[f32],
+    pause: &Ramp,
+    first: u64,
+    ch: usize,
+) {
+    for tap in taps_of(taps, b, TapPoint::PreFader, at, buffer.len()) {
+        let frames = tap.chunks_exact_mut(ch).zip(buffer.chunks_exact(ch));
+        for (i, (tap, frame)) in frames.enumerate() {
+            let pause = pause.value(first + i as u64);
+            for (t, &s) in tap.iter_mut().zip(frame) {
+                *t = (s as f64 * pause) as f32;
+            }
+        }
+    }
+}
+
+/// Copies `buffer`, the post-fader signal, to bus `b`'s post-fader taps.
+fn tap_post(taps: &mut [Tap<'_>], b: usize, at: usize, buffer: &[f32]) {
+    for tap in taps_of(taps, b, TapPoint::PostFader, at, buffer.len()) {
+        tap.copy_from_slice(buffer);
     }
 }
 
