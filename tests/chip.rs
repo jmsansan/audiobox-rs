@@ -458,6 +458,7 @@ fn tracker_render_is_pinned_chunk_invariant_and_resettable() {
             aliasing,
             loops: Some(1),
             gain: 0.2,
+            ..RenderOptions::default()
         };
         let expected = score.render_with(11025, &opts).unwrap();
         let data = expected.channel_data(0).unwrap();

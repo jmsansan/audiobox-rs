@@ -43,6 +43,14 @@ static GLOBAL: Counting = Counting;
 
 #[test]
 fn fill_does_not_allocate() {
+    // Periodic loops save and restore every voice at the loop point, pluck lines
+    // included, into memory prepared with the synth.
+    for periodic_loops in [false, true] {
+        fill_does_not_allocate_with(periodic_loops);
+    }
+}
+
+fn fill_does_not_allocate_with(periodic_loops: bool) {
     let score = Score::parse(
         "tempo 180
          instrument lead wave=pulse duty=12.5,25,50 duty-step=20 adsr=3,40,60,30 vibrato=30,120,50
@@ -71,6 +79,7 @@ fn fill_does_not_allocate() {
         48_000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -95,6 +104,7 @@ fn fill_does_not_allocate() {
         48_000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -105,6 +115,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -114,6 +125,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -124,6 +136,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -141,6 +154,25 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Pluck voice limits that change on one track retire and restore slots.
+    let limits = Score::parse(
+        "tempo 240
+instrument wide pluck=on pluck-voices=3 pluck-release=400
+instrument narrow pluck=on pluck-voices=1 pluck-release=400
+channel g=@wide l16 o2 {c e g} L @narrow c @wide {d f a} @narrow o1 e",
+    )
+    .unwrap();
+    let mut limits_synth = Synth::new_stereo(
+        &limits,
+        48000,
+        &RenderOptions {
+            loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -149,6 +181,7 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
     COUNTING.set(true);
     for _ in 0..500 {
         pluck_synth.fill(&mut buffer);
+        limits_synth.fill(&mut buffer);
         fm_synth.fill(&mut buffer);
         synth.fill(&mut buffer);
         chip_synth.fill(&mut buffer);
@@ -157,6 +190,8 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
     }
     pluck_synth.reset();
     pluck_synth.fill(&mut buffer);
+    limits_synth.reset();
+    limits_synth.fill(&mut buffer);
     fm_synth.reset();
     fm_synth.fill(&mut buffer);
     synth.reset();

@@ -48,8 +48,9 @@ pub enum LfoRate {
     /// `numerator / denominator` quarter-note beats per cycle, both 1..=64.
     Beats { numerator: u16, denominator: u16 },
 }
-/// Sinusoidal modulation. All LFOs follow total rendered frames, including loops;
-/// note triggers/legato do not reset their phase. Synth reset starts at phase zero.
+/// Sinusoidal modulation. All LFOs follow total rendered frames, including loops
+/// (unless [`RenderOptions::periodic_loops`](crate::synth::RenderOptions)); note
+/// triggers/legato do not reset their phase. Synth reset starts at phase zero.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Lfo {
     pub rate: LfoRate,

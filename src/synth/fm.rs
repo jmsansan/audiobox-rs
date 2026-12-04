@@ -244,7 +244,8 @@ pub struct FmLfo {
     pub pitch_depth: u8,
     /// 0..=99.
     pub amplitude_depth: u8,
-    /// Restart the LFO at each note. Off follows the synth's clock.
+    /// Restart the LFO at each note. Off follows the synth's clock (see
+    /// [`RenderOptions::periodic_loops`](crate::synth::RenderOptions) for loops).
     pub key_sync: bool,
     /// 0..=7: scales `pitch_depth` for the whole voice.
     pub pitch_sensitivity: u8,
@@ -369,7 +370,8 @@ pub struct Fm {
     pub algorithm: u8,
     /// 0..=7 on the algorithm's feedback path.
     pub feedback: u8,
-    /// Restart operator phases at each note. Off leaves them free-running.
+    /// Restart operator phases at each note. Off leaves them free-running (see
+    /// [`RenderOptions::periodic_loops`](crate::synth::RenderOptions) for loops).
     pub key_sync: bool,
     /// -24..=24 semitones.
     pub transpose: i8,

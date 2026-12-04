@@ -224,7 +224,8 @@
 //!
 //! `lfo-pitch`, `lfo-cutoff`, `lfo-amplitude` and `lfo-pan` accept `millihertz,depth`
 //! or `beats,numerator,denominator,depth`. [`Lfo`] documents units/bounds. These sine
-//! LFOs follow total output frames (including loops) and reset only with the synth.
+//! LFOs follow total output frames (including loops, unless
+//! [`RenderOptions::periodic_loops`]) and reset only with the synth.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
@@ -353,6 +354,19 @@
 //! The song's length is that of its longest channel, including trailing rests. When
 //! it ends, every channel continues from the loop point, or from the start if there
 //! is none. A note that sounds across the loop point restarts there.
+//!
+//! Chip and wavetable sources, drums, plucked strings, synthwave oscillators, and
+//! FM operators with `key-sync` and LFOs with `sync` restart with every note.
+//! Repeats of the loop render the same samples when, beyond that, every envelope,
+//! tail, glide and voice allocation in them repeats too. Some state runs free instead, so each repeat starts it at a
+//! different phase unless the loop holds a whole number of its cycles: legacy
+//! `pulse`, `triangle`, `saw` and `noise` oscillators, FM operators without
+//! `key-sync`, FM LFOs without `sync`, and synthwave LFOs. State can also carry over
+//! from lap to lap: a tail or release longer than the remaining loop, an attack that
+//! starts from the level the last note left, a glide from the last pitch, or which
+//! voice a chord steals. A lap exported as a game loop then steps at its seam where
+//! the song plays on smoothly. [`RenderOptions::periodic_loops`] makes every repeat
+//! replay the first one exactly.
 //!
 //! ## Errors and limits
 //!

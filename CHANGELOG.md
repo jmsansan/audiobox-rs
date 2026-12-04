@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- `synth::RenderOptions` has a new public field, `periodic_loops`; struct literals
+  need it, or `..RenderOptions::default()`.
+
 ### Added
+
+- Periodic loop laps (#136): with `RenderOptions::periodic_loops`, the synth saves
+  the whole state of every voice on the first return to the loop point and restores
+  it on every later one, with the LFOs replaying the first repeat's clock. Every
+  repeat then renders the same samples as the first, free-running oscillator, FM
+  and LFO phases, long tails, attacks from a previous level and voice stealing
+  included, so a repeat exported as a game loop wraps as the song plays on. The
+  render is unchanged up to the second return, and the default keeps every render
+  unchanged; the synth documentation lists what repeats without the option.
 
 - Bus gate and expander (#123): `Effect::Gate(Gate)`, keyed from its own input or
   another named bus like the compressor. A peak detector that rises at once and

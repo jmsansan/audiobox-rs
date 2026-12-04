@@ -214,6 +214,52 @@ impl PluckVoice {
             self.shape = vec![0.0; len];
         }
     }
+    /// Becomes a copy of `other` without allocating when this voice's line and
+    /// shape are at least as long as `other`'s.
+    pub fn copy_from(&mut self, other: &Self) {
+        let Self {
+            line,
+            shape,
+            write,
+            valid,
+            pending,
+            pending_release,
+            sounding,
+            read_delay,
+            history,
+            cents,
+            from_cents,
+            target_cents,
+            delay,
+            glide_at,
+            loop_gain,
+            released,
+            envelope,
+            amplitude,
+            dc,
+        } = other;
+        self.line.clear();
+        self.line.extend_from_slice(line);
+        self.shape.clear();
+        self.shape.extend_from_slice(shape);
+        self.write = *write;
+        self.valid = *valid;
+        self.pending = *pending;
+        self.pending_release = *pending_release;
+        self.sounding = *sounding;
+        self.read_delay = *read_delay;
+        self.history = *history;
+        self.cents = *cents;
+        self.from_cents = *from_cents;
+        self.target_cents = *target_cents;
+        self.delay = *delay;
+        self.glide_at = *glide_at;
+        self.loop_gain = *loop_gain;
+        self.released = *released;
+        self.envelope = *envelope;
+        self.amplitude = *amplitude;
+        self.dc = *dc;
+    }
     /// Keeps the line's memory and forgets everything else, silencing the voice.
     pub fn clear(&mut self) {
         let line = std::mem::take(&mut self.line);
