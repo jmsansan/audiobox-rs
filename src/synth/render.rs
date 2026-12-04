@@ -4,7 +4,7 @@ use super::controls::{
     MAX_SYNTH_CONTROLS, Resolved, Values,
 };
 use super::drum::{DrumPlan, DrumVoice};
-use super::fm::{FmPlan, FmVoice};
+use super::fm::{FmPhases, FmPlan, FmVoice};
 use super::pluck::{Pluck, PluckPlan, PluckVoice};
 use super::prepared::{BeatClock, FrameScore, TempoMap};
 use super::score::{Instrument, Score};
@@ -22,6 +22,14 @@ pub struct RenderOptions {
     /// Linear gain applied to the sum of the channels. The default, 0.25, lets
     /// four channels at full volume reach 1.0.
     pub gain: f32,
+    /// Makes every lap of the loop section render the same samples. On each return
+    /// to the loop point, the free-running state goes back to what it was when the
+    /// song first reached that point: legacy oscillator phases and noise registers,
+    /// FM operator phases without `key-sync`, and synthwave and FM LFOs, which then
+    /// follow the song position instead of the total rendered frames. A sound still
+    /// ringing across the loop point jumps in phase there, as an exported loop does
+    /// when it wraps. The default, `false`, keeps renders unchanged.
+    pub periodic_loops: bool,
 }
 impl Default for RenderOptions {
     fn default() -> Self {
@@ -29,6 +37,7 @@ impl Default for RenderOptions {
             aliasing: Aliasing::BandLimited,
             loops: Some(0),
             gain: 0.25,
+            periodic_loops: false,
         }
     }
 }
@@ -485,6 +494,16 @@ impl Voice {
             self.oscillator.next(waveform, frequency, rate) * level * event.amplitude * plan.volume,
         )
     }
+    fn phases(&self) -> Phases {
+        Phases {
+            oscillator: self.oscillator.clone(),
+            fm: self.fm.phases(),
+        }
+    }
+    fn set_phases(&mut self, phases: Phases) {
+        self.oscillator = phases.oscillator;
+        self.fm.set_phases(phases.fm);
+    }
     fn active(&self) -> bool {
         if self.plucking {
             self.pluck.active()
@@ -594,6 +613,9 @@ struct Track {
     /// First event at or after the loop start, and an event sounding across it.
     loop_next: usize,
     loop_carry: Option<Event>,
+    /// With periodic loops, the free-running phases of `voice` and then `poly` when
+    /// the song first reached the loop point.
+    loop_phases: Vec<Phases>,
     voice: Voice,
     poly: Vec<Voice>,
     poly_carry: Vec<Event>,
@@ -648,6 +670,13 @@ impl Track {
     }
 }
 
+/// The state of a voice that runs free across notes.
+#[derive(Clone, Debug)]
+struct Phases {
+    oscillator: Oscillator,
+    fm: FmPhases,
+}
+
 /// Incremental, allocation-free rendering of a [`Score`] or [`FrameScore`] into
 /// mono or stereo frames.
 ///
@@ -672,6 +701,9 @@ pub struct Synth {
     loop_start: u64,
     loops: Option<u32>,
     loops_left: Option<u32>,
+    periodic: bool,
+    /// Whether `loop_phases` holds the first pass's state.
+    captured: bool,
     position: u64,
     ending: bool,
     finished: bool,
@@ -771,11 +803,17 @@ impl Synth {
                         ..*e
                     })
                     .collect();
+                let voices = poly.len() + 1;
                 Track {
                     events,
                     next: 0,
                     loop_next,
                     loop_carry,
+                    loop_phases: if options.periodic_loops && loop_start < song_end {
+                        vec![Voice::new(options.aliasing).phases(); voices]
+                    } else {
+                        Vec::new()
+                    },
                     voice: Voice::new(options.aliasing),
                     poly,
                     poly_carry,
@@ -794,6 +832,8 @@ impl Synth {
             loop_start,
             loops: options.loops,
             loops_left: options.loops,
+            periodic: options.periodic_loops,
+            captured: false,
             position: 0,
             ending: false,
             finished: false,
@@ -891,6 +931,7 @@ impl Synth {
                     next: 0,
                     loop_next: 0,
                     loop_carry: None,
+                    loop_phases: Vec::new(),
                     poly_carry: Vec::new(),
                     voice: Voice::new(options.aliasing),
                     poly,
@@ -909,6 +950,8 @@ impl Synth {
             loop_start: 0,
             loops: Some(0),
             loops_left: Some(0),
+            periodic: false,
+            captured: false,
             position: 0,
             ending: false,
             finished: false,
@@ -1119,6 +1162,7 @@ impl Synth {
             }
         }
         self.loops_left = self.loops;
+        self.captured = false;
         self.position = 0;
         self.ending = false;
         self.finished = false;
@@ -1142,6 +1186,13 @@ impl Synth {
             let mut sum = 0.0;
             let mut right = 0.0;
             let musical = self.tempo_map.as_ref().map(|map| map.clock(self.produced));
+            // Periodic loops run the LFOs from the song position, which returns to
+            // the loop point on every lap; it equals `produced` until the first one.
+            let clock = if self.periodic {
+                self.position
+            } else {
+                self.produced
+            };
             if let Some(state) = &mut self.controls {
                 for (t, track) in self.tracks.iter().enumerate() {
                     for (slot, voice) in
@@ -1165,13 +1216,10 @@ impl Synth {
                 };
                 let control = track.voice.event.and_then(|e| values(0, e.instrument));
                 if control.is_some() {
-                    let [l, r] = track.voice.sample_stereo(
-                        &self.plans,
-                        self.rate,
-                        self.produced,
-                        musical,
-                        control,
-                    );
+                    let [l, r] =
+                        track
+                            .voice
+                            .sample_stereo(&self.plans, self.rate, clock, musical, control);
                     if self.channels == 1 {
                         sum += (l + r) * 0.5;
                     } else {
@@ -1185,13 +1233,8 @@ impl Synth {
                 }
                 for (slot, voice) in track.poly.iter_mut().enumerate() {
                     let control = voice.event.and_then(|e| values(slot + 1, e.instrument));
-                    let [l, r] = voice.sample_stereo(
-                        &self.plans,
-                        self.rate,
-                        self.produced,
-                        musical,
-                        control,
-                    );
+                    let [l, r] =
+                        voice.sample_stereo(&self.plans, self.rate, clock, musical, control);
                     if self.channels == 1 {
                         sum += (l + r) * 0.5;
                     } else {
@@ -1225,6 +1268,12 @@ impl Synth {
             self.position = self.loop_start;
             for track in &mut self.tracks {
                 track.next = track.loop_next;
+                // `loop_phases` holds the state from the first pass (or is empty).
+                let saved = &track.loop_phases;
+                let voices = std::iter::once(&mut track.voice).chain(&mut track.poly);
+                for (voice, phases) in voices.zip(saved) {
+                    voice.set_phases(phases.clone());
+                }
                 if let Some(event) = track.loop_carry {
                     track.voice.start(event, &self.plans);
                 }
@@ -1236,6 +1285,17 @@ impl Synth {
             }
         }
         let position = self.position;
+        if self.periodic && !self.captured && position == self.loop_start {
+            // The first arrival at the loop point, before its onsets: the state each
+            // lap returns to.
+            self.captured = true;
+            for track in &mut self.tracks {
+                let voices = std::iter::once(&track.voice).chain(&track.poly);
+                for (saved, voice) in track.loop_phases.iter_mut().zip(voices) {
+                    *saved = voice.phases();
+                }
+            }
+        }
         for track in &mut self.tracks {
             while let Some(&event) = track.events.get(track.next) {
                 if event.on > position {

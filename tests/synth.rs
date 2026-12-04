@@ -735,6 +735,7 @@ fn note_across_the_loop_point_restarts() {
         aliasing: Aliasing::Naive,
         loops: Some(1),
         gain: 1.0,
+        ..RenderOptions::default()
     };
     let s = score.render_with(1000, &options).unwrap();
     let s = s.channel_data(0).unwrap();

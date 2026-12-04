@@ -224,7 +224,8 @@
 //!
 //! `lfo-pitch`, `lfo-cutoff`, `lfo-amplitude` and `lfo-pan` accept `millihertz,depth`
 //! or `beats,numerator,denominator,depth`. [`Lfo`] documents units/bounds. These sine
-//! LFOs follow total output frames (including loops) and reset only with the synth.
+//! LFOs follow total output frames (including loops) and reset only with the synth,
+//! unless [`RenderOptions::periodic_loops`] makes them follow the song position.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
@@ -353,6 +354,17 @@
 //! The song's length is that of its longest channel, including trailing rests. When
 //! it ends, every channel continues from the loop point, or from the start if there
 //! is none. A note that sounds across the loop point restarts there.
+//!
+//! Instruments that restart their phase on every note repeat the same samples on
+//! every lap: chip and wavetable sources, drums, plucked strings, synthwave
+//! oscillators, and FM operators and LFOs with `key-sync`. Other state runs free,
+//! so each lap starts it at a different phase unless the loop holds a whole number
+//! of its cycles: legacy `pulse`, `triangle`, `saw` and `noise` oscillators, FM
+//! operators without `key-sync`, FM LFOs without `sync`, and synthwave LFOs. A lap
+//! exported as a game loop then steps at its seam where the song plays on smoothly.
+//! [`RenderOptions::periodic_loops`] returns that state, on every lap, to where it
+//! was when the song first reached the loop point, so every repeat renders the same
+//! samples; the first pass can differ only by what the intro leaves sounding.
 //!
 //! ## Errors and limits
 //!
