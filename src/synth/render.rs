@@ -389,7 +389,13 @@ impl Voice {
         if legato {
             return;
         }
-        self.stage = if plans[event.instrument].stage_count > 0 {
+        // Stages start from silence on an idle voice, whatever an instant release
+        // left in its level. The ADSR keeps that level, which legacy renders pin.
+        let stages = plans[event.instrument].stage_count > 0;
+        if stages && !active {
+            self.level = 0.0;
+        }
+        self.stage = if stages {
             Stage::Step(0)
         } else {
             Stage::Attack
@@ -436,14 +442,6 @@ impl Voice {
             };
             self.position = 0;
             self.from = self.level;
-            // A release of 0 cuts stages to silence, so the next note starts from
-            // there. The ADSR keeps its level, which its legacy renders depend on.
-            let stages = self
-                .event
-                .is_some_and(|e| plans[e.instrument].stage_count > 0);
-            if release == 0 && stages {
-                self.level = 0.0;
-            }
         }
     }
     fn envelope(&mut self, plan: &Plan) -> f64 {

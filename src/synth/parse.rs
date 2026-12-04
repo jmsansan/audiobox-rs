@@ -523,8 +523,18 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                 let stage = |item: &str| -> Option<super::EnvelopeStage> {
                     let (ms, level) = item.trim().split_once(':')?;
                     let number = |v: &str, max: u32| {
-                        let v: i64 = v.trim().parse().ok()?;
-                        Some(if v < 0 { max } else { v.min(max as i64) as u32 })
+                        let v = v.trim();
+                        let digits = v.strip_prefix('-').unwrap_or(v);
+                        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                            return None;
+                        }
+                        // Negative or overflowing integers become out of range.
+                        let v = if v.starts_with('-') {
+                            u64::MAX
+                        } else {
+                            v.parse().unwrap_or(u64::MAX)
+                        };
+                        Some(v.min(max as u64) as u32)
                     };
                     Some(super::EnvelopeStage {
                         ms: number(ms, u32::MAX)?,

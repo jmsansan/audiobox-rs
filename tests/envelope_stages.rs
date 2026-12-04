@@ -125,6 +125,13 @@ fn a_note_after_an_instant_release_starts_from_silence() {
     assert!(s[1000..2000].iter().all(|&v| v == 0.0));
     close(&s, 2000, 0.0);
     close(&s, 2050, 0.5);
+    // So does a staged note after an ADSR note's instant release on the channel.
+    let s = levels(
+        "tempo 60\ninstrument a wave=pulse adsr=0,0,100,0\ninstrument b wave=pulse env=100:100\nchannel x=@a c4 r4 @b c4",
+    );
+    close(&s, 999, 1.0);
+    close(&s, 2000, 0.0);
+    close(&s, 2050, 0.5);
 }
 
 #[test]
@@ -252,6 +259,8 @@ fn invalid_stage_plans_are_rejected() {
         ("env=10:256", ErrorCode::InvalidArgument),
         ("env=-1:50", ErrorCode::InvalidArgument),
         ("env=99999999999:50", ErrorCode::InvalidArgument),
+        ("env=9223372036854775808999:50", ErrorCode::InvalidArgument),
+        ("env=-0:50", ErrorCode::InvalidArgument),
         ("env=10:x", ErrorCode::Syntax),
         ("env=10:101", ErrorCode::InvalidArgument),
         (
