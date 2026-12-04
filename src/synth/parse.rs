@@ -524,7 +524,7 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                     let (ms, level) = item.trim().split_once(':')?;
                     let number = |v: &str, max: u32| {
                         let v = v.trim();
-                        let digits = v.strip_prefix('-').unwrap_or(v);
+                        let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
                         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                             return None;
                         }

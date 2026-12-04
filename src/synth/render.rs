@@ -442,6 +442,15 @@ impl Voice {
             };
             self.position = 0;
             self.from = self.level;
+            // A staged note's release of 0 cuts it to silence, so whatever plays
+            // next on the voice starts from there.
+            if release == 0
+                && self
+                    .event
+                    .is_some_and(|e| plans[e.instrument].stage_count > 0)
+            {
+                self.level = 0.0;
+            }
         }
     }
     fn envelope(&mut self, plan: &Plan) -> f64 {
