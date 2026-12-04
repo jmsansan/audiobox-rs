@@ -164,6 +164,8 @@ impl Plan {
                     PulseWidthLfoDepth => Some(s.pulse_width_lfo?.depth as f64),
                     Osc2Level => Some(s.osc2?.level as f64),
                     SubLevel => Some(s.sub?.level as f64),
+                    Osc2PitchCents => s.osc2.map(|_| 0.0),
+                    Osc2LfoDepth => Some(s.osc2?.lfo?.depth as f64),
                     _ => None,
                 }
             }

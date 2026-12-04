@@ -277,6 +277,7 @@ fn controls_move_width_and_levels() {
             semitones: 7,
             cents: 0,
             level: 60,
+            ..Default::default()
         }),
         sub: Some(SubOscillator {
             octaves: 1,

@@ -4,6 +4,12 @@
 
 ### Changed
 
+- `synth::FilterMode` has a new variant, `Ladder`; `synth::VoiceFilter` a new
+  field, `drive`; `synth::SecondOscillator` four new fields, `sync`, `envelope`,
+  `envelope_cents` and `lfo`; and `synth::ControlParameter` two new variants,
+  `Osc2PitchCents` and `Osc2LfoDepth`. Struct literals need the fields, or
+  `..Default::default()`, and exhaustive matches the variants.
+
 - `synth::Synthwave` has four new public fields, `pulse_width`, `pulse_width_lfo`,
   `osc2` and `sub`, and `synth::ControlParameter` four new variants; struct
   literals need them, or `..Synthwave::default()`, and exhaustive matches need the
@@ -25,6 +31,15 @@
   `..Instrument::default()`.
 
 ### Added
+
+- Hard sync and a ladder filter (#127): `osc2-sync=on` restarts the second
+  oscillator at each cycle of the first, with PolyBLEP-corrected resets; its
+  pitch moves by its own envelope (`osc2-env`, `osc2-adsr`), LFO (`lfo-osc2`)
+  and the `osc2-pitch-cents` and `osc2-lfo-depth` controls. `filter=ladder` is a
+  24 dB/octave low-pass with passband-compensated, saturating feedback that
+  self-oscillates boundedly at the top of its Q range, with `drive` (0..=24 dB).
+  Existing scores render the same bytes. `docs/sync-ladder.md` documents the
+  design and measurements.
 
 - Synthwave oscillators (#121): pulse width (`pw`) with its own LFO (`lfo-pw`),
   which holds near its falling edge and is slew-limited elsewhere, so every edge

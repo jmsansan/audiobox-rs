@@ -270,6 +270,13 @@
 //! 100). `sub=1|2` adds a square sub-oscillator that many octaves down, with
 //! `sub-level` (0..=100, default 50). Both mix before the filter; see
 //! [`SecondOscillator`], [`SubOscillator`] and `docs/synthwave-oscillators.md`.
+//! Sync and ladder (#127): `osc2-sync=on` restarts the second oscillator at each
+//! cycle of the first (band-limited resets); `osc2-env` (-4800..=4800 cents) with
+//! `osc2-adsr`, `lfo-osc2` (depth 0..=2400 cents) and the `osc2-pitch-cents` and
+//! `osc2-lfo-depth` controls move its pitch. `filter=ladder` is a four-pole
+//! 24 dB/octave low-pass with saturating feedback that self-oscillates from Q 9.1,
+//! and `drive` (0..=100, ladder only) adds up to 24 dB of input gain; see
+//! `docs/sync-ladder.md`.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
