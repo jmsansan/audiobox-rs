@@ -322,3 +322,233 @@ fn invalid_commands_fail_before_enqueue_and_missing_routes_are_refused_on_applic
     assert!(matches!(events[0], MixerEvent::RoutingApplied(..)));
     assert_eq!(events[1..], [rejected, rejected]);
 }
+
+#[test]
+fn commands_due_on_the_same_frame_apply_in_submission_order_whether_now_or_at() {
+    for now_last in [true, false] {
+        let (mut m, mut h) = setup(2);
+        let a = h.bus("a").unwrap();
+        h.set_routing(&[BusRouting::new(a)]).unwrap();
+        play_dc(&mut h, a);
+        render(&mut m, 10, 10);
+        // Frame 5 has passed: both commands are due at the next render's start.
+        if now_last {
+            h.at(5).set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+            h.now().set_bus_pan(a, -1.0, Fade::NONE).unwrap();
+        } else {
+            h.now().set_bus_pan(a, -1.0, Fade::NONE).unwrap();
+            h.at(10).set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+        }
+        let out = render(&mut m, 1, 1);
+        let expected = if now_last { [1.0, 0.0] } else { [0.0, 1.0] };
+        assert_eq!(out, expected, "now() submitted last: {now_last}");
+    }
+    // A graph and a control on its new send, both due at once, in that order.
+    let (mut m, mut h) = setup(2);
+    let a = h.bus("a").unwrap();
+    play_dc(&mut h, a);
+    h.at(0)
+        .set_routing(&[BusRouting {
+            output: None,
+            sends: vec![send(BusId::MASTER, 1.0, SendPosition::PostFader)],
+            ..BusRouting::new(a)
+        }])
+        .unwrap();
+    h.now()
+        .set_send_gain(a, BusId::MASTER, 0.25, Fade::NONE)
+        .unwrap();
+    assert_eq!(render(&mut m, 1, 1), [0.25, 0.25]);
+    assert!(matches!(
+        events(&mut h)[..],
+        [MixerEvent::RoutingApplied(..)]
+    ));
+}
+
+#[test]
+fn an_accepted_command_is_never_left_waiting_for_room() {
+    let (mut m, mut h) = Mixer::new(MixerConfig {
+        sample_rate: 1000,
+        queue: 4,
+        buses: vec!["a".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let a = h.bus("a").unwrap();
+    h.set_routing(&[BusRouting::new(a)]).unwrap();
+    for frame in [100, 200, 300] {
+        h.at(frame).set_bus_pan(a, 0.5, Fade::NONE).unwrap();
+    }
+    // The routing edit and three future controls fill the queue of four.
+    let full = h.now().set_bus_pan(a, 1.0, Fade::NONE).unwrap_err();
+    assert_eq!(full.code, ErrorCode::LimitExceeded);
+    render(&mut m, 150, 50);
+    // The edit and the control at 100 applied, freeing two places.
+    h.now().set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+    h.at(400).set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+    assert!(h.now().set_bus_pan(a, 1.0, Fade::NONE).is_err());
+    render(&mut m, 300, 300);
+    for _ in 0..4 {
+        h.at(1000).set_bus_pan(a, 0.0, Fade::NONE).unwrap();
+    }
+}
+
+#[test]
+fn a_rejected_control_leaves_virtual_voice_selection_and_output_unchanged() {
+    let scene = |rejected: bool| {
+        let (mut m, mut h) = Mixer::new(MixerConfig {
+            sample_rate: 1000,
+            channels: 2,
+            max_voices: 8,
+            virtual_voices: Some(VirtualVoices {
+                capacity: 8,
+                threshold: 0.0,
+            }),
+            buses: vec!["a".into(), "b".into()],
+            limiter: None,
+            ..Default::default()
+        })
+        .unwrap();
+        let a = h.bus("a").unwrap();
+        // Voices of one physical slot compete while one fades: reselection at an
+        // unscheduled frame would change which one sounds.
+        for (i, gain) in [0.9f32, 0.6, 0.3].into_iter().enumerate() {
+            let audio =
+                Arc::new(Audio::new(vec![vec![0.1 * (i + 1) as f32; 64]; 2], 1000).unwrap());
+            let id = h
+                .play(
+                    audio,
+                    &Play {
+                        bus: a,
+                        gain,
+                        looping: Loop::Whole,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            if i == 0 {
+                h.set_gain(id, 0.0, Fade::linear(0.3)).unwrap();
+            }
+        }
+        if rejected {
+            // No routing graph: refused when it applies, mid-quantum.
+            h.at(37).set_bus_pan(a, 1.0, Fade::NONE).unwrap();
+        }
+        render(&mut m, 400, 400)
+    };
+    assert_eq!(scene(true), scene(false));
+}
+
+#[test]
+fn ramps_run_on_the_mixer_clock_through_a_pause_and_on_solo_disabled_sends() {
+    let (mut m, mut h) = setup(2);
+    let a = send_scene(&mut h);
+    h.at(0)
+        .set_send_gain(a, BusId::MASTER, 1.0, Fade::linear(0.1))
+        .unwrap();
+    h.at(20).pause_bus(a, Fade::NONE).unwrap();
+    h.at(60).resume_bus(a, Fade::NONE).unwrap();
+    let out = render(&mut m, 120, 9);
+    for (f, frame) in out.chunks_exact(2).enumerate() {
+        let expected = if (20..60).contains(&f) {
+            0.0
+        } else {
+            ramp(0.5, 1.0, (f as f64 / 100.0).min(1.0), FadeCurve::Linear)
+        };
+        close(frame[0], expected, &format!("frame {f}"));
+    }
+
+    // `b` is soloed, so a's send to the master is disabled: ramping it neither
+    // sounds nor is refused, and it applies once the solo ends.
+    let (mut m, mut h) = setup(2);
+    let (a, b) = (h.bus("a").unwrap(), h.bus("b").unwrap());
+    let routes = |solo: bool| {
+        [
+            BusRouting {
+                output: None,
+                sends: vec![send(BusId::MASTER, 0.5, SendPosition::PostFader)],
+                ..BusRouting::new(a)
+            },
+            BusRouting {
+                solo,
+                ..BusRouting::new(b)
+            },
+        ]
+    };
+    h.set_routing(&routes(true)).unwrap();
+    play_dc(&mut h, a);
+    h.at(10)
+        .set_send_gain(a, BusId::MASTER, 0.75, Fade::linear(0.01))
+        .unwrap();
+    let out = render(&mut m, 50, 50);
+    assert!(out.iter().all(|&s| s == 0.0));
+    assert!(matches!(
+        events(&mut h)[..],
+        [MixerEvent::RoutingApplied(..)]
+    ));
+    // A new graph installs its own constant send gain.
+    h.set_routing(&routes(false)).unwrap();
+    assert_eq!(render(&mut m, 1, 1), [0.5, 0.5]);
+}
+
+#[test]
+fn inserts_and_sidechain_keys_see_the_ramped_pan_identically_in_any_block() {
+    use audiobox::mixer::effects::{Compressor, Delay, Effect, EffectTime};
+    let scene = |block: usize| {
+        let (mut m, mut h) = setup(2);
+        let (a, b) = (h.bus("a").unwrap(), h.bus("b").unwrap());
+        h.set_routing(&[BusRouting {
+            sends: vec![send(b, 0.5, SendPosition::PostFader)],
+            ..BusRouting::new(a)
+        }])
+        .unwrap();
+        h.set_effects(
+            a,
+            &[Effect::Delay(Delay {
+                time: EffectTime::Seconds(0.013),
+                max_seconds: 0.05,
+                feedback: 0.6,
+                mix: 0.5,
+            })],
+        )
+        .unwrap();
+        // b's compressor is keyed by a's post-pan output.
+        h.set_effects(
+            b,
+            &[Effect::Compressor(Compressor {
+                threshold_db: -30.0,
+                ratio: 8.0,
+                attack_ms: 1.0,
+                release_ms: 20.0,
+                makeup_db: 0.0,
+                depth: 1.0,
+                sidechain: Some(a),
+            })],
+        )
+        .unwrap();
+        // A left-only impulse train into a.
+        let mut left = vec![0.0f32; 50];
+        left[0] = 1.0;
+        let audio = Arc::new(Audio::new(vec![left, vec![0.0; 50]], 1000).unwrap());
+        h.play(
+            audio,
+            &Play {
+                bus: a,
+                looping: Loop::Whole,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        h.at(30)
+            .set_bus_pan(a, 0.8, Fade::new(0.2, FadeCurve::EqualPower))
+            .unwrap();
+        h.at(120)
+            .set_send_gain(a, b, 2.0, Fade::new(0.15, FadeCurve::Exponential))
+            .unwrap();
+        render(&mut m, 500, block)
+    };
+    let whole = scene(500);
+    assert!(whole.iter().any(|&s| s != 0.0));
+    for block in [1, 7, 64, 333] {
+        assert_eq!(scene(block), whole, "block {block}");
+    }
+}

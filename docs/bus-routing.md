@@ -88,9 +88,23 @@ that finds no routing graph, or no such send, when it applies reports
 nothing. A later `set_routing` installs its own settings as constant values,
 ending ramps in progress; use ramped bus gain or pause for fades around graph
 edits. `tests/bus_control_ramps.rs` checks every curve against its formula at each
-frame, retargeting, equal-frame order, pre-fader taps, block-size invariance,
-rejection and allocation-free rendering. Like existing mixer gains, parallel paths can sum above
-full scale. Use appropriate headroom and the existing optional limiter.
+frame, retargeting, equal-frame order (`now` and `at` alike), queue saturation,
+pre-fader taps, pause, solo-disabled sends, a delay insert and a sidechain key
+after a ramped pan, block-size invariance, rejection without disturbing virtual
+voice selection, and allocation-free rendering.
+
+A ramping control is evaluated on every frame, like a voice gain ramp; a constant
+one costs nothing extra. `examples/routing_ramps.rs` measures the largest graph
+(255 buses, 1,024 routes, 64 voices, stereo 48 kHz, 256-frame callbacks). On the
+development machine (Ryzen 7 1700X, 2026-12-04) the render took 0.156 s per second
+of audio with constant controls, as before this change; with all 769 sends and 255
+pans ramping at once, 0.44 s on linear curves and 1.86 s on equal-power curves,
+which no longer keeps up with real time. That is about 0.03% of a core per linear
+ramp and 0.17% per equal-power ramp: automate the lanes that move, not all of them
+at once.
+
+Like existing mixer gains, parallel paths can sum above full scale. Use
+appropriate headroom and the existing optional limiter.
 
 Mute silences that bus's outgoing audio and key, while its voices and effects
 continue advancing. It is local to that bus: muting a group does not silence a

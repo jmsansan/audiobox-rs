@@ -42,7 +42,8 @@ impl Ramp {
         let t = (frame - self.start) as f64 / self.len as f64;
         let shape = |t: f64| match self.curve {
             FadeCurve::Linear => t,
-            FadeCurve::EqualPower => sin_turns(t / 4.0),
+            // The polynomial sine can pass 1 by a rounding error near the end.
+            FadeCurve::EqualPower => sin_turns(t / 4.0).min(1.0),
             FadeCurve::Exponential => t * t,
         };
         // A rising ramp follows the curve and a falling one mirrors it, as `Audio::fade` does.
@@ -904,5 +905,34 @@ impl Voice {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn equal_power_ramps_stay_between_their_endpoints() {
+        // Hour-long fades at 48 kHz bring the last frames' polynomial sine within
+        // rounding of 1.
+        for len in [3600 * 48_000, 3600 * 44_100, 1_000_003, 999, 2] {
+            for (from, to) in [(0.0, 1.0), (1.0, 0.0), (-1.0, 1.0), (1.0, -1.0)] {
+                let ramp = Ramp {
+                    from,
+                    to,
+                    start: 0,
+                    len,
+                    curve: FadeCurve::EqualPower,
+                };
+                let (low, high) = (f64::min(from, to), f64::max(from, to));
+                for frame in (len.saturating_sub(64)..=len).chain(0..64) {
+                    let value = ramp.value(frame);
+                    assert!(
+                        (low..=high).contains(&value),
+                        "{len} {from}->{to} @{frame}: {value}"
+                    );
+                }
+            }
+        }
     }
 }
