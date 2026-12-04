@@ -41,10 +41,12 @@ impl Default for Band {
 ///
 /// Crossovers are fourth-order Linkwitz-Riley (24 dB/octave, -6 dB at the
 /// crossover), minimum phase. Lower bands pass through all-pass sections matching
-/// the higher splits, so the bands always sum to a flat magnitude response: with
-/// every band neutral (ratio 1, gain 0 dB) the output is the input through the
-/// crossovers' all-pass, flat within 0.01 dB at every frequency, with its phase
-/// turning around each crossover. It is not sample-identical to the input.
+/// the higher splits, so with fixed crossovers the bands sum to a flat magnitude
+/// response: with every band neutral (ratio 1, gain 0 dB) the output is the input
+/// through the crossovers' all-pass, flat within 0.01 dB at every frequency, with
+/// its phase turning around each crossover. It is not sample-identical to the
+/// input. While a crossover ramps the filters are time-varying and can briefly
+/// raise the output; see `docs/multiband-mid-side.md`.
 ///
 /// Each band detects the linked peak of its own signal (the louder channel) and
 /// applies one gain to every channel, with the [`super::Compressor`] law: above

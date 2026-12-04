@@ -46,7 +46,8 @@ is the band's linked peak (the louder channel), and above `threshold_db`
 `1 - 1/ratio` of the excess is removed, smoothed by exponential attack and
 release time constants (63.2% after one). One gain applies to every channel of
 the band, followed by `gain_db`. Ratio 1 never compresses; a band switched to
-ratio 1 while reducing returns to unity over its release time, without a jump.
+ratio 1 while reducing moves back to unity with its release time constant
+(63.2% of the way after one), or at once with a release of 0.
 
 **Ranges.** 2 to `MAX_BANDS` (4) bands. The `bands - 1` crossovers must be
 strictly ascending, from `MIN_CROSSOVER_HZ` (20 Hz) to 0.45 × the sample rate;
@@ -97,7 +98,10 @@ let chain = [
   mono, 1 unchanged, 2 doubles the side. It ramps with `set_effect`. It works on
   left/right input: a chain that places it between an encode and a decode is
   refused with `InvalidArgument` (to change the side's level there, scope a
-  gain-changing effect to the side instead).
+  gain-changing effect to the side instead). The check covers one chain: a bus
+  whose chain ends encoded passes mid and side to its destination, where `Width`
+  would still treat them as left and right, so decode before routing to a bus
+  with `Width`.
 
 These stages need a stereo mixer (`InvalidArgument` otherwise) and keep no state.
 `MidSide` and `Channels` do not ramp; a `set_effect` changing their mode is
@@ -107,9 +111,12 @@ side to its destination.
 ## Cost
 
 Each slot can now hold up to 32 automatable lanes (a four-band compressor uses
-23). Other effects evaluate the same 8 lanes per frame as before, so their
-per-frame work is unchanged; the wider slot adds memory to each installed
-effect and to each queued `set_effect` command, not computation. `examples/multiband_mid_side.rs` renders listening fixtures (`flat`,
+23). Other effects evaluate the same 8 lanes per frame as before; the only
+per-frame work they gain is a check of the channel scope, and the masking of
+one channel when a `Channels` stage selects it. The wider slot adds memory to
+each installed effect and to each queued `set_effect` command.
+
+`examples/multiband_mid_side.rs` renders listening fixtures (`flat`,
 `multiband`, `mono-bass`, `width`) and measures the render cost of a stereo
 48 kHz loop in 512-frame blocks. On the development machine (Ryzen 7 1700X,
 2026-12-04), as seconds of rendering per second of audio:

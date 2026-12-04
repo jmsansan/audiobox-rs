@@ -307,7 +307,9 @@ fn a_channel_stage_limits_effects_to_mid_or_side() {
 fn chunked_and_ramped_processing_matches_one_block() {
     let frames = 6000;
     let input = [noise(frames, 3), noise(frames, 4)];
-    let scene = |block: usize, edits: bool| {
+    // `edits`: bit 0 schedules the multiband ramp at 1000, bit 1 the width ramp
+    // at 2000.
+    let scene = |block: usize, edits: u8| {
         let (mut m, mut h) = mixer(2);
         let squeeze = Band {
             threshold_db: -24.0,
@@ -345,7 +347,7 @@ fn chunked_and_ramped_processing_matches_one_block() {
             }; 4],
             ..bands
         };
-        if edits {
+        if edits & 1 != 0 {
             h.at(1000)
                 .set_effect(
                     BusId::MASTER,
@@ -354,6 +356,8 @@ fn chunked_and_ramped_processing_matches_one_block() {
                     Fade::new(0.05, FadeCurve::EqualPower),
                 )
                 .unwrap();
+        }
+        if edits & 2 != 0 {
             h.at(2000)
                 .set_effect(
                     BusId::MASTER,
@@ -369,15 +373,21 @@ fn chunked_and_ramped_processing_matches_one_block() {
         }
         out
     };
-    let whole = scene(frames, true);
+    let whole = scene(frames, 3);
     assert!(whole.iter().any(|s| s.abs() > 1e-3));
-    // The edits take effect from frame 1000, and only then.
-    let still = scene(frames, false);
-    assert_eq!(whole[..2000], still[..2000]);
-    assert_ne!(whole[2000..4000], still[2000..4000]);
-    assert_ne!(whole[4000..], still[4000..]);
+    // Each edit takes effect after its frame, and not before; a fade starts from
+    // its current value on that frame.
+    let still = scene(frames, 0);
+    let multiband_only = scene(frames, 1);
+    let width_only = scene(frames, 2);
+    assert_eq!(multiband_only[..2002], still[..2002]);
+    assert_ne!(multiband_only[2002..4000], still[2002..4000]);
+    assert_eq!(width_only[..4002], still[..4002]);
+    assert_ne!(width_only[4002..], still[4002..]);
+    assert_eq!(whole[..4002], multiband_only[..4002]);
+    assert_ne!(whole[4002..], multiband_only[4002..]);
     for block in [37, 256] {
-        let chunked = scene(block, true);
+        let chunked = scene(block, 3);
         let bits = |s: &[f32]| s.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&chunked), bits(&whole), "blocks of {block}");
     }
