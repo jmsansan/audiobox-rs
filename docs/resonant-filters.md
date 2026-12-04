@@ -1,0 +1,102 @@
+# Resonant bus filters
+
+`Effect::Resonant(ResonantFilter)` (#129) adds resonant low-, high- and band-pass
+filters to bus effect chains, at 12 or 24 dB/octave. The first-order `LowPass` and
+`HighPass` effects are unchanged.
+
+## Design
+
+Each filter is built from topology-preserving (trapezoidal) state-variable
+sections in Andrew Simper's form: one section for `FilterSlope::Db12`, two in
+series for `Db24`. The structure keeps its two integrator states, not past outputs,
+so the cutoff and `q` can change on every sample without the instability or
+energy jumps of a direct-form biquad whose coefficients move.
+
+Every response is the bilinear transform of the analogue sections, prewarped so
+the cutoff lands exactly where it is set:
+
+| Mode | One section, `w` = prewarped frequency / cutoff |
+| --- | --- |
+| Low-pass | `1 / (1 - w² + j·w/Q)` |
+| High-pass | `w² / (1 - w² + j·w/Q)` |
+| Band-pass | `(j·w/Q) / (1 - w² + j·w/Q)`, unity at the centre |
+
+At 24 dB a low- or high-pass uses the fourth-order Butterworth pair: the first
+section keeps Q 0.5412 and the second takes `q` × 1.8478. At either slope the gain
+at the cutoff is therefore exactly `q`:
+
+| `q` | Gain at the cutoff | Peak, 12 dB | Peak, 24 dB |
+| --- | --- | --- | --- |
+| 0.7071 | -3.01 dB | none (Butterworth) | none (Butterworth) |
+| 1 | 0 dB | +1.25 dB at 0.71 × cutoff | +1.36 dB at 0.83 × cutoff |
+| 2 | +6.02 dB | +6.30 dB at 0.94 × cutoff | +6.34 dB at 0.96 × cutoff |
+| 8 | +18.06 dB | +18.08 dB | +18.08 dB |
+| 20 | +26.02 dB | +26.02 dB | +26.02 dB |
+
+A band-pass uses `q` for each section, so at 24 dB its skirts fall at 12 dB/octave
+and it is narrower than the 12 dB one at the same `q`; both keep 0 dB at the centre.
+
+Ranges: cutoff 10 Hz to 0.45 × the mixer rate, `q` 0.5 to 20. Validation refuses
+values outside them; during a ramp the evaluated values are clamped to them, since
+a nonlinear fade curve can cross a bound between valid endpoints.
+
+## Automation, reset, bypass and tails
+
+- Cutoff and `q` follow `MixerHandle::set_effect` ramps like every other effect
+  parameter. Coefficients are recomputed on each sample where either changes
+  (a tangent and a few multiplications); a static filter computes them once.
+- Mode and slope are structural: they are prepared with the chain. A `set_effect`
+  that changes either is refused with `MixerEvent::EffectsRejected`, and the slot
+  keeps its settings.
+- Parameter updates keep the section states. Installing or replacing a chain
+  (`set_effects`) starts every section at rest; there is no separate bypass, so to
+  bypass, install the chain without the filter, faded if the jump would be heard.
+- The filter's tail continues after the bus's voices end, as for every effect, and
+  freezes while the bus is paused. It adds no latency.
+
+## Measurements
+
+`tests/resonant_filters.rs` checks:
+
+- steady-sine gain against the designed response above at 44.1, 48 and 96 kHz, for
+  every mode and slope, at cutoffs 200 Hz, 1 kHz and 5 kHz with `q` 0.7071, 4 and
+  0.5, from two octaves below to two above the cutoff: within 0.05 dB;
+- Butterworth -3.01 dB at the cutoff within 0.05 dB; one octave of stop band falls
+  12 or 24 dB within 0.6 dB, measured where the bilinear warp is small; band-pass
+  centres at 0 dB within 0.02 dB for `q` 0.5, 2 and 12;
+- resonance peaks at `q` 2, 8 and 20, at the designed peak frequency: within
+  0.1 dB of the design;
+- full-range sweeps (10 Hz to 0.45 × the rate, `q` from 20 to 0.5 and back) every
+  2000 frames on stereo noise, at 44.1 and 96 kHz: finite, peak below 8, largest
+  sample step below 4, and identical whole or in chunks of 1, 37 and 480 frames;
+- a deterministic fixture hash, validation of every bound, and the refusal of mode
+  and slope changes.
+
+`tests/mixer_alloc.rs` installs a 24 dB filter at `q` 8 and sweeps it while
+rendering without allocation.
+
+## Cost
+
+`examples/resonant_filters.rs` measures a whole stereo render at 48 kHz (one
+playing voice plus the filter) in `report.csv`. On the development machine a
+render costs about 0.25% of a core with a static filter and about 0.7% while the
+cutoff sweeps, where coefficients are recomputed each sample. Both slopes cost
+about the same; the second section is a few multiplications.
+
+## Listening fixtures
+
+`cargo run --release --example resonant_filters --features mixer,synth` writes to
+`target/resonant-filters` a synthwave loop (saw bass, unison pad, kick and hat)
+through:
+
+- `lowpass-24.wav`: a 24 dB low-pass build from 200 Hz to 12 kHz over 8 s, `q` 6;
+- `lowpass-12.wav`: the same build at 12 dB, brighter at the start;
+- `bandpass.wav`: a 12 dB band-pass at `q` 4 sweeping from 4 kHz down to 300 Hz
+  and back (quieter, since it keeps only one band);
+- `highpass-24.wav`: a 24 dB high-pass rising from 20 Hz to 2 kHz, `q` 2.
+
+## Owner listening record
+
+| Date | Material | Finding |
+| --- | --- | --- |
+| | the fixtures above | pending |

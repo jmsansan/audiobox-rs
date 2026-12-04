@@ -85,6 +85,10 @@ fn rendering_allocates_and_frees_nothing() {
                     oversample: 4,
                     ..Saturation::default()
                 }),
+                Effect::Resonant(ResonantFilter {
+                    q: 8.0,
+                    ..ResonantFilter::default()
+                }),
             ],
         )
         .unwrap();
@@ -97,6 +101,19 @@ fn rendering_allocates_and_frees_nothing() {
             music,
             0,
             Effect::LowPass { cutoff_hz: 800.0 },
+            Fade::linear(0.05),
+        )
+        .unwrap();
+    handle
+        .at(10_001)
+        .set_effect(
+            music,
+            11,
+            Effect::Resonant(ResonantFilter {
+                cutoff_hz: 12_000.0,
+                q: 0.5,
+                ..ResonantFilter::default()
+            }),
             Fade::linear(0.05),
         )
         .unwrap();

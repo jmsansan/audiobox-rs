@@ -159,3 +159,7 @@ required-features = ["voice", "mixer", "events"]
 [[example]]
 name = "voice_bench"
 required-features = ["voice"]
+
+[[example]]
+name = "resonant_filters"
+required-features = ["mixer", "synth"]

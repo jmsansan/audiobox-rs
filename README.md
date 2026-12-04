@@ -1387,12 +1387,18 @@ named bus **after** its effects, gain and pause fade, in the same frame. By defa
 named buses are ordered by these dependencies, then summed with direct master voices; master
 effects run on the sum before master gain and the existing limiter. A master key,
 self key or dependency cycle is refused. Application-time cycles, missing slots,
-type changes and delay-capacity increases report `MixerEvent::EffectsRejected` and
+type changes, resonant mode or slope changes and delay-capacity increases report `MixerEvent::EffectsRejected` and
 preserve the previous settings. Successful chain edits report `EffectsApplied`.
 Poll events regularly to free retired chains; voice and effect event queues are
 independent, so their combined polling order need not follow frame order.
 
-The filters are first-order (6 dB/octave, -3 dB at cutoff). The hard-knee compressor
+`LowPass` and `HighPass` are first-order (6 dB/octave, -3 dB at cutoff).
+`Effect::Resonant(ResonantFilter)` adds resonant low-, high- and band-pass filters
+at 12 or 24 dB/octave, built from state-variable sections that stay stable while
+cutoff (10 Hz to 0.45 × the rate) and `q` (0.5–20) sweep every sample; gain at
+the cutoff is `q`, so 0.7071 is Butterworth and 20 a +26 dB peak. Mode and slope
+are fixed at installation; see [the measurements](docs/resonant-filters.md).
+The hard-knee compressor
 links stereo peak detection; attack/release are exponential time constants, and
 `depth` controls the amount of gain reduction. Delay has a prepared `max_seconds`
 capacity, fractional read positions, signed feedback and a linear dry/wet mix.
