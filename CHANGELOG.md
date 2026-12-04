@@ -21,6 +21,13 @@
 
 ### Added
 
+- Multiband compression and mid/side (#135): `Effect::Multiband` (two to four
+  bands on fourth-order Linkwitz-Riley crossovers that sum to a flat magnitude,
+  with a compressor and gain per band, all automatable), and the stereo stages
+  `Effect::MidSide` (encode/decode), `Effect::Channels` (limit the following
+  effects to mid or side) and `Effect::Width`. `docs/multiband-mid-side.md`
+  documents the design, tolerances and cost.
+
 - Multi-stage envelopes (#73): `env=ms:level,...` (up to eight linear stages) and
   `release=ms` on melodic instruments, and `Instrument::stages`
   (`EnvelopeStages`, `EnvelopeStage`, `MAX_ENVELOPE_STAGES`) in the API. A note

@@ -169,6 +169,10 @@ name = "parametric_eq"
 required-features = ["mixer", "synth"]
 
 [[example]]
+name = "multiband_mid_side"
+required-features = ["mixer", "synth"]
+
+[[example]]
 name = "gate"
 required-features = ["mixer", "synth"]
 
