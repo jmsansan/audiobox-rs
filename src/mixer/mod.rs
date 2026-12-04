@@ -127,6 +127,15 @@
 //! retired voices on the audio thread rather than wait. Poll events
 //! regularly, such as once per game frame.
 //!
+//! Teardown is the exception: dropping the [`Mixer`] frees everything it still
+//! holds (playing voices, installed effect chains with their delay, reverb and
+//! convolution state, queued commands) on the thread that drops it, together
+//! with the last reference to a prepared impulse response if the
+//! [`MixerHandle`] is already gone. The `Mixer` is [`Send`]: a real-time host
+//! should stop calling [`Mixer::render`], then move the `Mixer` out of the
+//! audio callback and drop it on another thread, rather than let the callback
+//! that owns it be dropped on the audio thread.
+//!
 //! # Timing and determinism
 //!
 //! Every change applies at an output frame. [`MixerHandle::at`] schedules changes at an
@@ -715,6 +724,9 @@ struct Bus {
 }
 
 /// The audio thread's half of the mixer. See the [module documentation](self).
+///
+/// Dropping it frees what it holds on the dropping thread; drop it off the audio
+/// thread (see [real-time safety](self#real-time-safety)).
 pub struct Mixer {
     virtualization: Option<virtualization::Scheduler>,
     voice_limit: usize,
@@ -746,6 +758,11 @@ pub struct Mixer {
     /// Commands accepted by the handle and not yet applied or refused.
     outstanding: Arc<AtomicUsize>,
 }
+// The teardown advice relies on moving the mixer off the audio thread.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<Mixer>();
+};
 
 /// The game's half of the mixer: starts, changes and stops voices.
 pub struct MixerHandle {
