@@ -8,8 +8,9 @@
   LowShelf, HighShelf}`, one band per chain slot. The audio-EQ-cookbook responses
   of `Audio::filter`, run by a state-variable section whose frequency (10 Hz to
   0.45 × the rate), `q` (0.1–18 for a bell, 0.1–1 for a shelf) and gain (±24 dB)
-  follow the slot's per-sample ramps without bursting: within 1.3 times the
-  steady gain along the path, 1.9 for an instant jump. Static bands
+  follow the slot's per-sample ramps without diverging; on a settled tone the
+  worst transient is 1.28 times the steady reference for a 50 ms ramp, 1.85 for
+  100 frames and 2.18 for an instant jump. Static bands
   match offline filtering within 1e-5 at the tested settings; 0 dB is transparent.
   The shape is fixed at installation. `docs/parametric-eq.md` records the design,
   tolerances, per-band cost and the listening fixtures.
@@ -17,8 +18,9 @@
 - Resonant bus filters (#129): `Effect::Resonant(ResonantFilter)` with
   `ResonantMode::{LowPass, HighPass, BandPass}` and `FilterSlope::{Db12, Db24}`.
   Topology-preserving state-variable sections whose cutoff (10 Hz to 0.45 × the
-  rate) and `q` (0.5–20) follow the slot's per-sample ramps without bursting
-  (within 1.35 times the steady gain along the path); for low- and high-pass the
+  rate) and `q` (0.5–20) follow the slot's per-sample ramps; on a settled tone
+  the worst transient is 1.17 times the steady reference for a 50 ms ramp, 1.43
+  for 100 frames and 2.44 for a 20-frame sweep; for low- and high-pass the
   gain at the cutoff is `q` at either slope, and a band-pass keeps unity gain at
   its centre. Mode and
   slope are fixed at installation. `docs/resonant-filters.md` records the design,

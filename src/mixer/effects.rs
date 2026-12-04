@@ -314,6 +314,14 @@ pub(super) fn top_frequency(rate: u32) -> f64 {
     let top = rate as f64 * 0.45;
     top.max(top as f32 as f64)
 }
+/// The one-pole TPT coefficient `g / (1 + g)` of a first-order filter. Validation
+/// accepts the `f32` just above 0.45 × the rate; it is clamped to that bound.
+fn first_order_coefficient(hz: f64, rate: u32) -> f64 {
+    let hz = hz.clamp(1.0, rate as f64 * 0.45);
+    let turns = hz / (2.0 * rate as f64);
+    let g = sin_turns(turns) / cos_turns(turns);
+    g / (1.0 + g)
+}
 fn within(value: f64, lo: f64, hi: f64) -> Result<()> {
     if !(lo..=hi).contains(&value) {
         Err(Error::invalid(
@@ -503,11 +511,7 @@ impl Node {
                     coefficient,
                 } => {
                     if *cutoff != p[0] {
-                        // Validation accepts the f32 above 0.45 × the rate; clamp to it.
-                        let hz = p[0].clamp(1.0, rate as f64 * 0.45);
-                        let turns = hz / (2.0 * rate as f64);
-                        let g = sin_turns(turns) / cos_turns(turns);
-                        *coefficient = g / (1.0 + g);
+                        *coefficient = first_order_coefficient(p[0], rate);
                         *cutoff = p[0];
                     }
                     for c in 0..ch {
@@ -988,5 +992,27 @@ impl Mixer {
                 out.copy_from_slice(buffer);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review regression: the rounded top cutoff, accepted by validation, runs the
+    /// first-order filters exactly at 0.45 × the rate.
+    #[test]
+    fn first_order_filters_clamp_the_rounded_top_cutoff() {
+        let rate = 48_002;
+        let top = top_frequency(rate);
+        assert!(top > rate as f64 * 0.45);
+        assert_eq!(
+            first_order_coefficient(top, rate),
+            first_order_coefficient(rate as f64 * 0.45, rate)
+        );
+        assert_ne!(
+            first_order_coefficient(rate as f64 * 0.44, rate),
+            first_order_coefficient(rate as f64 * 0.45, rate)
+        );
     }
 }

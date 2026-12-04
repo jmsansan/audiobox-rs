@@ -57,12 +57,26 @@ a nonlinear fade curve can cross a bound between valid endpoints.
 - The high-pass reads `k·v1`. When its damping grows (`q` falls), the band is
   scaled by the ratio of the old damping to the new, so the resonance a high `q`
   stored is not released through the larger `k`; a falling damping needs nothing.
-- A settled tone through cutoff, `q` and combined ramps and jumps, every mode and
-  slope, with tones from 10 Hz to 21.6 kHz and ramps of 0, 100 and 2400 frames,
-  never exceeds 1.17 times the largest steady gain along the parameter path
-  (`ramp_grid_report`, ignored by default); `tests/resonant_filters.rs` keeps the
-  worst cases and the review's scenarios at a bound of 1.35, and checks that a
-  band-pass keeps at least 90% of its level when its `q` changes.
+- These rules avoid the bursts a naive retune causes, but no state mapping is
+  right at every frequency, so changes faster than the filter's own response
+  still release some stored energy, as an analog filter whose capacitors keep
+  their charge would. The reference below is the largest steady gain at the tone
+  along the parameter path, at least unity. A settled tone through cutoff, `q`
+  and combined ramps and jumps, every mode and slope, tones from 10 Hz to
+  21.6 kHz (`ramp_grid_report`, ignored by default) peaks at worst at:
+
+  | Change | Worst | Case |
+  | --- | --- | --- |
+  | instant | 1.85× | 12 dB band-pass at 21.6 kHz, `q` 0.5 to 20, 10 kHz tone |
+  | 20 frames | 2.44× | 24 dB high-pass 1 kHz to 10 Hz at `q` 0.5, 1 kHz tone |
+  | 100 frames | 1.43× | the same sweep |
+  | 2400 frames (50 ms) | 1.17× | |
+
+  `tests/resonant_filters.rs` keeps the worst cases and the review's scenarios at
+  2.5, 1.5 and 1.25 times the reference, and checks, through the ramp, that a
+  band-pass keeps at least 90% of its level at its centre when its `q` changes.
+  For clean automation, ramp over tens of milliseconds; to change a sound at
+  once, crossfade two buses.
 - Mode and slope are structural: they are prepared with the chain. A `set_effect`
   that changes either is refused with `MixerEvent::EffectsRejected`, and the slot
   keeps its settings.

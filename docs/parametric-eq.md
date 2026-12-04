@@ -43,6 +43,16 @@ ramp sweeps a resonance past what it has stored. That is why a shelf's `q` stops
 at 1: at 2 such a ramp already reaches 1.9 times the band's largest gain. A bell's
 poles stay where they are.
 
+These rules prevent bursts, not every transient. No state mapping is right at
+every frequency, so changes faster than the band's own response time (about
+`q / (π·f)`: 115 ms for `q` 18 at 50 Hz) still behave like an analog EQ whose
+capacitors keep their charge. A sweep or gain jump can briefly overshoot the
+reference by up to about 2.2 times (see Measurements). A bell whose `q` rises
+builds its narrower resonance over that time, so its boost or cut takes hold
+gradually: a 100-frame ramp of a 50 Hz bell from `q` 0.1 to 18 leaves a boost at
+about 10% of its new level, or a cut leaking about 13 times its new level, for the
+first cycle after the ramp. For clean automation, ramp over tens of milliseconds.
+
 The bilinear prewarp and the dB-to-amplitude conversion use constant-coefficient
 series local to the filters, accurate to 1e-13 and 1e-14, which keeps per-sample
 ramps cheap and every result deterministic.
@@ -82,12 +92,13 @@ endpoints. A band at 0 dB passes its input unchanged, bit for bit.
   extreme settings differ more: the review measured about 4.5e-5 on a 0.1 sine
   through a +24 dB bell at `q` 18 and 10 Hz at 192 kHz;
 - a settled tone through gain, `q` and combined frequency ramps and jumps, among
-  them the review's scenarios: the output never exceeds 1.3 times the larger of the
-  steady gain along the parameter path and the band's largest gain, or 1.9 times
-  for an instant jump. `ramp_grid_report` (ignored by default) runs 1,700 such
-  cases, every shape with tones from 9.5 Hz to 21 kHz and ramps of 0, 100 and
-  2400 frames; the worst are 1.28 and, for a jump of a high shelf from 21 kHz at
-  -24 dB to 10 Hz at +24 dB, 1.81;
+  them the review's scenarios, against a reference: the larger of the steady gain
+  at the tone along the parameter path and the plateau or peak of the larger gain
+  setting. `ramp_grid_report` (ignored by default) runs about 2,600 such cases,
+  every shape with tones from 9.5 Hz to 21 kHz; the worst, all for a high shelf
+  sweeping from 4 kHz at 0 dB to 10 Hz at +24 dB, are 2.18 times the reference
+  for an instant jump, 1.88 over 20 frames, 1.85 over 100, and 1.28 over 2400
+  (50 ms). The tests keep them at 2.25, 1.9 and 1.3;
 - fast (100-frame) and slow (3000-frame) ramps of frequency, `q` and gain between
   their bounds on two bands, with every fade curve, at 44.1 and 96 kHz: finite,
   below the input peak times both bands' largest gains (twice, for overshoot), and

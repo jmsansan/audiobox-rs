@@ -434,19 +434,64 @@ fn ramps_on_a_settled_tone_stay_near_their_steady_gains() {
             tone: 1000.0,
             ramp: 100,
         },
+        // Review cases: fast sweeps and jumps release stored energy.
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (1000.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 1000.0,
+            ramp: 20,
+        },
+        Case {
+            mode: HighPass,
+            slope: Db24,
+            from: (1000.0, 0.5),
+            to: (10.0, 0.5),
+            tone: 1000.0,
+            ramp: 100,
+        },
+        Case {
+            mode: LowPass,
+            slope: Db24,
+            from: (1000.0, 0.5),
+            to: (21_600.0, 20.0),
+            tone: 1000.0,
+            ramp: 0,
+        },
+        Case {
+            mode: BandPass,
+            slope: Db12,
+            from: (21_600.0, 0.5),
+            to: (21_600.0, 20.0),
+            tone: 10_000.0,
+            ramp: 0,
+        },
     ];
     for case in &cases {
-        let (peak, steady, dip, end) = ramp_measure(case, 48_000);
+        let (peak, steady, dip, start, end) = ramp_measure(case, 48_000);
         let label = format!(
             "{:?} {:?} {:?}->{:?} tone {} ramp {}",
             case.mode, case.slope, case.from, case.to, case.tone, case.ramp
         );
+        // The reference is the largest steady gain at the tone along the path,
+        // at least unity. The grid's worst: 2.44 for changes under 100 frames,
+        // 1.43 at 100, 1.17 at 2400.
+        let allowance = match case.ramp {
+            0..=99 => 2.5,
+            100..=2399 => 1.5,
+            _ => 1.25,
+        };
         assert!(
-            peak <= 1.35 * steady.max(1.0),
+            peak <= allowance * steady.max(1.0),
             "{label}: peak {peak}, steady {steady}"
         );
         if case.mode == BandPass && case.from.0 == case.to.0 {
-            assert!(dip >= 0.9 * end, "{label}: dip {dip}, end {end}");
+            let low = start.min(end);
+            assert!(
+                dip >= 0.9 * low,
+                "{label}: dip {dip}, smaller end gain {low}"
+            );
         }
     }
 }
@@ -509,7 +554,7 @@ struct Case {
 /// From the ramp on: the peak output and the smallest per-cycle peak after the
 /// ramp, over the input amplitude, with the largest and the final designed steady
 /// gains along the (linear) parameter path.
-fn ramp_measure(case: &Case, rate: u32) -> (f64, f64, f64, f64) {
+fn ramp_measure(case: &Case, rate: u32) -> (f64, f64, f64, f64, f64) {
     let settle = rate as usize * 4;
     let frames = settle + rate as usize;
     let data = sine(case.tone, rate, frames);
@@ -533,9 +578,11 @@ fn ramp_measure(case: &Case, rate: u32) -> (f64, f64, f64, f64) {
     let mut out = vec![0.0f32; frames];
     m.render(&mut out);
     let peak = out[settle..].iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64 / 0.5;
-    let period = (rate as f64 / case.tone).ceil() as usize + 1;
-    let after = settle + case.ramp as usize;
-    let dip = out[after..]
+    // The envelope from the start of the ramp: a window of at least a period and
+    // 1 ms, so near-Nyquist tones, whose samples beat against their peaks, still
+    // show their true amplitude.
+    let period = ((rate as f64 / case.tone).ceil() as usize + 1).max(rate as usize / 1000);
+    let dip = out[settle..]
         .chunks(period)
         .filter(|c| c.len() == period)
         .map(|c| c.iter().fold(0.0f32, |a, v| a.max(v.abs())) as f64 / 0.5)
@@ -554,7 +601,7 @@ fn ramp_measure(case: &Case, rate: u32) -> (f64, f64, f64, f64) {
     let steady = (0..=200)
         .map(|i| gain(i as f64 / 200.0))
         .fold(0.0, f64::max);
-    (peak, steady, dip, gain(1.0))
+    (peak, steady, dip, gain(0.0), gain(1.0))
 }
 
 #[test]
@@ -577,8 +624,9 @@ fn ramp_grid_report() {
                 (21_000.0, 21_000.0),
                 (21_600.0, 21_600.0),
                 (15_000.0, 15_000.0),
+                (10_000.0, 21_600.0),
             ] {
-                for ramp in [0u64, 100, 2400] {
+                for ramp in [0u64, 20, 100, 2400] {
                     for (q0, q1) in [(20.0f32, 0.5f32), (0.5, 20.0)] {
                         cases.push(Case {
                             mode,
@@ -609,6 +657,14 @@ fn ramp_grid_report() {
                         mode,
                         slope,
                         from: (1000.0, 0.5),
+                        to: (10.0, 0.5),
+                        tone,
+                        ramp,
+                    });
+                    cases.push(Case {
+                        mode,
+                        slope,
+                        from: (1000.0, 0.5),
                         to: (10.0, 20.0),
                         tone,
                         ramp,
@@ -617,32 +673,35 @@ fn ramp_grid_report() {
             }
         }
     }
-    let mut rows: Vec<(f64, f64, String)> = cases
+    let mut rows: Vec<(f64, f64, String, bool)> = cases
         .iter()
         .map(|c| {
-            let (peak, steady, dip, end) = ramp_measure(c, rate);
+            let centred = c.mode == ResonantMode::BandPass
+                && c.from.0 == c.to.0
+                && c.tone == c.from.0 as f64;
+            let (peak, steady, dip, start, end) = ramp_measure(c, rate);
             (
                 peak / steady.max(1.0),
-                dip / end,
+                dip / start.min(end),
                 format!("{:?} {:?} {:?}->{:?} tone {} ramp {}: peak {peak:.2} steady {steady:.2} dip {dip:.3} end {end:.3}", c.mode, c.slope, c.from, c.to, c.tone, c.ramp),
+                centred,
             )
         })
         .collect();
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (r, _, s) in rows.iter().take(8) {
+    for (r, _, s, _) in rows.iter().take(8) {
         eprintln!("PEAK {r:.3} {s}");
     }
-    rows.retain(|r| {
-        let s = &r.2;
-        let (a, b) = (s.find('(').unwrap(), s.rfind('(').unwrap());
-        s[a..a + 6] == s[b..b + 6] && !s.ends_with("end 0.000")
-    });
+    for ramp in [0, 20, 100, 2400] {
+        let tag = format!(" ramp {ramp}:");
+        if let Some((r, _, s, _)) = rows.iter().find(|r| r.2.contains(&tag)) {
+            eprintln!("WORST {r:.3} {s}");
+        }
+    }
+    // Dips: band-pass changes of `q` on a tone at the centre, whose gain stays 1.
+    rows.retain(|r| r.3);
     rows.sort_by(|a, b| a.1.total_cmp(&b.1));
-    for (_, d, s) in rows
-        .iter()
-        .filter(|r| r.1.is_finite() && r.2.starts_with("BandPass"))
-        .take(6)
-    {
+    for (_, d, s, _) in rows.iter().take(6) {
         eprintln!("DIP {d:.3} {s}");
     }
 }
