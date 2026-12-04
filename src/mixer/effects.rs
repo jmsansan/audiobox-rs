@@ -867,10 +867,10 @@ impl ControlEffects {
     /// Refuses impulse ids this handle did not issue.
     fn check_impulses(&self, effects: &[Effect]) -> Result<()> {
         for effect in effects {
-            if let Effect::Convolution(c) = effect
-                && (c.impulse.owner != self.owner
-                    || c.impulse.index as usize >= self.impulses.len())
-            {
+            let Effect::Convolution(c) = effect else {
+                continue;
+            };
+            if c.impulse.owner != self.owner || c.impulse.index as usize >= self.impulses.len() {
                 return Err(Error::invalid(
                     "Unknown impulse response: ids belong to the handle that issued them",
                 ));

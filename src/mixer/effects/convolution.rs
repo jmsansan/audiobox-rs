@@ -82,8 +82,7 @@ impl Fft {
     }
     /// In-place forward transform of `data`, of length [`N`].
     fn forward(&self, data: &mut [Complex]) {
-        for i in 0..N {
-            let j = self.reversed[i];
+        for (i, &j) in self.reversed.iter().enumerate() {
             if i < j {
                 data.swap(i, j);
             }
