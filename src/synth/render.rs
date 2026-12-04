@@ -4,7 +4,7 @@ use super::controls::{
     MAX_SYNTH_CONTROLS, Resolved, Values,
 };
 use super::drum::{DrumPlan, DrumVoice};
-use super::fm::{FmPhases, FmPlan, FmVoice};
+use super::fm::{FmPlan, FmVoice};
 use super::pluck::{Pluck, PluckPlan, PluckVoice};
 use super::prepared::{BeatClock, FrameScore, TempoMap};
 use super::score::{Instrument, Score};
@@ -22,13 +22,15 @@ pub struct RenderOptions {
     /// Linear gain applied to the sum of the channels. The default, 0.25, lets
     /// four channels at full volume reach 1.0.
     pub gain: f32,
-    /// Makes every lap of the loop section render the same samples. On each return
-    /// to the loop point, the free-running state goes back to what it was when the
-    /// song first reached that point: legacy oscillator phases and noise registers,
-    /// FM operator phases without `key-sync`, and synthwave and FM LFOs, which then
-    /// follow the song position instead of the total rendered frames. A sound still
-    /// ringing across the loop point jumps in phase there, as an exported loop does
-    /// when it wraps. The default, `false`, keeps renders unchanged.
+    /// Makes every repeat of the loop section render the same samples as the first
+    /// repeat. On the first return to the loop point the synth saves the whole
+    /// state of every voice (oscillator phases, noise registers, envelopes, tails,
+    /// filters, pluck strings, voice-stealing order); every later return restores
+    /// it, and the synthwave and FM LFOs replay the first repeat's clock. The render
+    /// is unchanged up to the second return. There, a sound that would have run on
+    /// differently jumps back to its state at the first return, exactly as a
+    /// first repeat exported as a game loop does when it wraps. The default,
+    /// `false`, keeps renders unchanged.
     pub periodic_loops: bool,
 }
 impl Default for RenderOptions {
@@ -494,15 +496,49 @@ impl Voice {
             self.oscillator.next(waveform, frequency, rate) * level * event.amplitude * plan.volume,
         )
     }
-    fn phases(&self) -> Phases {
-        Phases {
-            oscillator: self.oscillator.clone(),
-            fm: self.fm.phases(),
-        }
-    }
-    fn set_phases(&mut self, phases: Phases) {
-        self.oscillator = phases.oscillator;
-        self.fm.set_phases(phases.fm);
+    /// Becomes a copy of `other` without allocating: the pluck delay lines are
+    /// copied into this voice's own, which are as long.
+    fn copy_from(&mut self, other: &Voice) {
+        let Voice {
+            wide,
+            started,
+            chip,
+            drum,
+            drumming,
+            fm,
+            fming,
+            pluck,
+            plucking,
+            oscillator,
+            event,
+            held,
+            stage,
+            position,
+            from,
+            level,
+            elapsed,
+            frequency,
+            beat_start,
+        } = other;
+        self.wide = wide.clone();
+        self.started = *started;
+        self.chip = chip.clone();
+        self.drum = drum.clone();
+        self.drumming = *drumming;
+        self.fm = fm.clone();
+        self.fming = *fming;
+        self.pluck.copy_from(pluck);
+        self.plucking = *plucking;
+        self.oscillator = oscillator.clone();
+        self.event = *event;
+        self.held = *held;
+        self.stage = *stage;
+        self.position = *position;
+        self.from = *from;
+        self.level = *level;
+        self.elapsed = *elapsed;
+        self.frequency = *frequency;
+        self.beat_start = *beat_start;
     }
     fn active(&self) -> bool {
         if self.plucking {
@@ -613,9 +649,9 @@ struct Track {
     /// First event at or after the loop start, and an event sounding across it.
     loop_next: usize,
     loop_carry: Option<Event>,
-    /// With periodic loops, the free-running phases of `voice` and then `poly` when
-    /// the song first reached the loop point.
-    loop_phases: Vec<Phases>,
+    /// With periodic loops, the state of `voice` and then `poly` on the first
+    /// return to the loop point, which every later return restores.
+    loop_state: Vec<Voice>,
     voice: Voice,
     poly: Vec<Voice>,
     poly_carry: Vec<Event>,
@@ -670,13 +706,6 @@ impl Track {
     }
 }
 
-/// The state of a voice that runs free across notes.
-#[derive(Clone, Debug)]
-struct Phases {
-    oscillator: Oscillator,
-    fm: FmPhases,
-}
-
 /// Incremental, allocation-free rendering of a [`Score`] or [`FrameScore`] into
 /// mono or stereo frames.
 ///
@@ -702,8 +731,11 @@ pub struct Synth {
     loops: Option<u32>,
     loops_left: Option<u32>,
     periodic: bool,
-    /// Whether `loop_phases` holds the first pass's state.
+    /// Whether the tracks' `loop_state` holds the first return's state.
     captured: bool,
+    /// Frames the LFO clock lags `produced` by: one loop body per return after
+    /// the first, so every repeat replays the first repeat's clock.
+    lap_offset: u64,
     position: u64,
     ending: bool,
     finished: bool,
@@ -803,14 +835,16 @@ impl Synth {
                         ..*e
                     })
                     .collect();
-                let voices = poly.len() + 1;
                 Track {
                     events,
                     next: 0,
                     loop_next,
                     loop_carry,
-                    loop_phases: if options.periodic_loops && loop_start < song_end {
-                        vec![Voice::new(options.aliasing).phases(); voices]
+                    // Copies of fresh voices, with pluck lines as long as the pool's.
+                    loop_state: if options.periodic_loops && loop_start < song_end {
+                        std::iter::once(Voice::new(options.aliasing))
+                            .chain(poly.iter().cloned())
+                            .collect()
                     } else {
                         Vec::new()
                     },
@@ -834,6 +868,7 @@ impl Synth {
             loops_left: options.loops,
             periodic: options.periodic_loops,
             captured: false,
+            lap_offset: 0,
             position: 0,
             ending: false,
             finished: false,
@@ -931,7 +966,7 @@ impl Synth {
                     next: 0,
                     loop_next: 0,
                     loop_carry: None,
-                    loop_phases: Vec::new(),
+                    loop_state: Vec::new(),
                     poly_carry: Vec::new(),
                     voice: Voice::new(options.aliasing),
                     poly,
@@ -952,6 +987,7 @@ impl Synth {
             loops_left: Some(0),
             periodic: false,
             captured: false,
+            lap_offset: 0,
             position: 0,
             ending: false,
             finished: false,
@@ -1163,6 +1199,7 @@ impl Synth {
         }
         self.loops_left = self.loops;
         self.captured = false;
+        self.lap_offset = 0;
         self.position = 0;
         self.ending = false;
         self.finished = false;
@@ -1186,13 +1223,8 @@ impl Synth {
             let mut sum = 0.0;
             let mut right = 0.0;
             let musical = self.tempo_map.as_ref().map(|map| map.clock(self.produced));
-            // Periodic loops run the LFOs from the song position, which returns to
-            // the loop point on every lap; it equals `produced` until the first one.
-            let clock = if self.periodic {
-                self.position
-            } else {
-                self.produced
-            };
+            // The LFO clock; periodic loops replay the first repeat's on each later one.
+            let clock = self.produced - self.lap_offset;
             if let Some(state) = &mut self.controls {
                 for (t, track) in self.tracks.iter().enumerate() {
                     for (slot, voice) in
@@ -1268,11 +1300,15 @@ impl Synth {
             self.position = self.loop_start;
             for track in &mut self.tracks {
                 track.next = track.loop_next;
-                // `loop_phases` holds the state from the first pass (or is empty).
-                let saved = &track.loop_phases;
+                // Periodic loops: the first return saves every voice, the later ones
+                // restore them, so each repeat starts as the first repeat did.
                 let voices = std::iter::once(&mut track.voice).chain(&mut track.poly);
-                for (voice, phases) in voices.zip(saved) {
-                    voice.set_phases(phases.clone());
+                for (voice, saved) in voices.zip(&mut track.loop_state) {
+                    if self.captured {
+                        voice.copy_from(saved);
+                    } else {
+                        saved.copy_from(voice);
+                    }
                 }
                 if let Some(event) = track.loop_carry {
                     track.voice.start(event, &self.plans);
@@ -1283,19 +1319,14 @@ impl Synth {
                     track.trigger(event, &self.plans, self.produced);
                 }
             }
-        }
-        let position = self.position;
-        if self.periodic && !self.captured && position == self.loop_start {
-            // The first arrival at the loop point, before its onsets: the state each
-            // lap returns to.
-            self.captured = true;
-            for track in &mut self.tracks {
-                let voices = std::iter::once(&track.voice).chain(&track.poly);
-                for (saved, voice) in track.loop_phases.iter_mut().zip(voices) {
-                    *saved = voice.phases();
+            if self.periodic {
+                if self.captured {
+                    self.lap_offset += self.song_end - self.loop_start;
                 }
+                self.captured = true;
             }
         }
+        let position = self.position;
         for track in &mut self.tracks {
             while let Some(&event) = track.events.get(track.next) {
                 if event.on > position {

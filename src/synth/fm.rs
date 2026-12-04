@@ -15,7 +15,7 @@ pub use dx7::{
     Dx7Warning, read_dx7, read_dx7_raw_bank, write_dx7_bank, write_dx7_voice,
 };
 pub use presets::FM_PRESETS;
-pub(super) use voice::{FmPhases, FmPlan, FmVoice};
+pub(super) use voice::{FmPlan, FmVoice};
 
 /// Operators per voice.
 pub const FM_OPERATORS: usize = 6;
@@ -244,8 +244,8 @@ pub struct FmLfo {
     pub pitch_depth: u8,
     /// 0..=99.
     pub amplitude_depth: u8,
-    /// Restart the LFO at each note. Off follows the synth's clock, or the song
-    /// position with [`RenderOptions::periodic_loops`](crate::synth::RenderOptions).
+    /// Restart the LFO at each note. Off follows the synth's clock (see
+    /// [`RenderOptions::periodic_loops`](crate::synth::RenderOptions) for loops).
     pub key_sync: bool,
     /// 0..=7: scales `pitch_depth` for the whole voice.
     pub pitch_sensitivity: u8,
@@ -370,9 +370,8 @@ pub struct Fm {
     pub algorithm: u8,
     /// 0..=7 on the algorithm's feedback path.
     pub feedback: u8,
-    /// Restart operator phases at each note. Off leaves them free-running, except
-    /// that [`RenderOptions::periodic_loops`](crate::synth::RenderOptions) returns
-    /// them to their first-pass state on each lap.
+    /// Restart operator phases at each note. Off leaves them free-running (see
+    /// [`RenderOptions::periodic_loops`](crate::synth::RenderOptions) for loops).
     pub key_sync: bool,
     /// -24..=24 semitones.
     pub transpose: i8,

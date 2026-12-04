@@ -9,13 +9,14 @@
 
 ### Added
 
-- Periodic loop laps (#136): with `RenderOptions::periodic_loops`, every return to
-  the loop point puts the state that runs free across notes back where it was when
-  the song first reached it: legacy oscillator phases and noise registers, FM
-  operator phases without `key-sync`, and FM and synthwave LFOs, which then follow
-  the song position. Every repeat of the loop renders the same samples, so a lap
-  exported as a game loop wraps as the song plays on. The default keeps renders
-  unchanged; the synth documentation lists which sources repeat without it.
+- Periodic loop laps (#136): with `RenderOptions::periodic_loops`, the synth saves
+  the whole state of every voice on the first return to the loop point and restores
+  it on every later one, with the LFOs replaying the first repeat's clock. Every
+  repeat then renders the same samples as the first, free-running oscillator, FM
+  and LFO phases, long tails, attacks from a previous level and voice stealing
+  included, so a repeat exported as a game loop wraps as the song plays on. The
+  render is unchanged up to the second return, and the default keeps every render
+  unchanged; the synth documentation lists what repeats without the option.
 
 - Bus gate and expander (#123): `Effect::Gate(Gate)`, keyed from its own input or
   another named bus like the compressor. A peak detector that rises at once and

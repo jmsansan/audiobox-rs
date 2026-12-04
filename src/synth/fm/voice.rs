@@ -495,23 +495,7 @@ pub(in crate::synth) struct FmVoice {
     history: [[f64; 2]; TAPS + 1],
     head: usize,
 }
-/// The operator phases and feedback history, which run free across notes
-/// without `key-sync`.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::synth) struct FmPhases {
-    phases: [[f64; FM_OPERATORS]; 8],
-    feedback: [[f64; 2]; 8],
-}
 impl FmVoice {
-    pub fn phases(&self) -> FmPhases {
-        FmPhases {
-            phases: self.phases,
-            feedback: self.feedback,
-        }
-    }
-    pub fn set_phases(&mut self, state: FmPhases) {
-        (self.phases, self.feedback) = (state.phases, state.feedback);
-    }
     pub fn new() -> Self {
         Self {
             envelopes: [Stages::default(); FM_OPERATORS],

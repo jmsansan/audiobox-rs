@@ -43,6 +43,14 @@ static GLOBAL: Counting = Counting;
 
 #[test]
 fn fill_does_not_allocate() {
+    // Periodic loops save and restore every voice at the loop point, pluck lines
+    // included, into memory prepared with the synth.
+    for periodic_loops in [false, true] {
+        fill_does_not_allocate_with(periodic_loops);
+    }
+}
+
+fn fill_does_not_allocate_with(periodic_loops: bool) {
     let score = Score::parse(
         "tempo 180
          instrument lead wave=pulse duty=12.5,25,50 duty-step=20 adsr=3,40,60,30 vibrato=30,120,50
@@ -71,6 +79,7 @@ fn fill_does_not_allocate() {
         48_000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -95,6 +104,7 @@ fn fill_does_not_allocate() {
         48_000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -105,6 +115,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -114,6 +125,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -124,6 +136,7 @@ fn fill_does_not_allocate() {
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
@@ -141,6 +154,7 @@ channel s=@slide o3 l16 c L l8 [d e g]2",
         48000,
         &RenderOptions {
             loops: None,
+            periodic_loops,
             ..Default::default()
         },
     )
