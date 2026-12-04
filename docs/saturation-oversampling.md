@@ -77,4 +77,4 @@ sweep rises; at 4× they are gone.
 
 | Date | Material | Finding |
 | --- | --- | --- |
-| | the fixtures above | pending |
+| 2026-12-04 | the fixtures above | approved for release ("suena todo bien"). |

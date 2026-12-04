@@ -99,3 +99,4 @@ to justify #134 is the owner's listening decision.
 | Date | Material | Finding |
 | --- | --- | --- |
 | 2026-12-03 | the fixtures above | the plucked string "sounds like a guitar" ("suena muy bien la guitarra, suena a guitarra"): go for #134. |
+| 2026-12-04 | `engine-rms.wav`, `engine-saturated-4x-cabinet-rms.wav` | the engine voice of #134 approved for release ("suena todo bien"). |
