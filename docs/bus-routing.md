@@ -160,11 +160,14 @@ master: a named bus's post-fader tap is its signal at its gain and pause.
 Frame zero of every tap is the first frame of `out`, whatever the internal segment
 boundaries; taps are as independent of the render block size as `out` is (a
 stream that underruns can recover at a different frame in other block sizes, as
-with plain rendering). A valid call allocates nothing, takes no lock and costs one copy per tap, plus one gain pass per
-pre-fader tap. `tests/bus_taps.rs` checks the output against plain renders on the
-flat, insert/sidechain/saturation and routed paths, block-size invariance, each
-placement against gain, pan, pause and master-gain ramps, the pre-limiter master,
-mute and solo, invalid taps and allocation-free rendering.
+with plain rendering). A valid call allocates nothing and takes no lock. With
+effects or a routing graph, a tap costs one copy, and a pre-fader tap one gain
+pass. Without them, a named bus tap costs one gain pass, the master's post-fader
+tap one copy and its pre-fader tap one gain pass per bus. `tests/bus_taps.rs`
+checks the output against plain renders on the flat, insert/sidechain/saturation,
+routed and virtual-voice paths, block-size invariance, each placement against
+gain, pan, pause and master-gain ramps, the pre-limiter master, mute and solo,
+invalid taps and allocation-free rendering.
 
 ## Solo and sidechains
 

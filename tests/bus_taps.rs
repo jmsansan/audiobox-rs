@@ -41,6 +41,11 @@ static GLOBAL: Count = Count;
 
 const FRAMES: usize = 1500;
 
+thread_local! {
+    /// The Virtual scene's inaudible voice, last created on this thread.
+    static QUIET: Cell<Option<VoiceId>> = const { Cell::new(None) };
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Path {
     /// No effects and no routing graph.
@@ -91,6 +96,18 @@ fn scene_with(path: Path, limiter: Option<MasterLimiter>, mute: bool) -> (Mixer,
             ..Default::default()
         };
         h.play(audio, &play).unwrap();
+    }
+    if let Path::Virtual = path {
+        // A voice below the audibility threshold, which advances without mixing.
+        let audio = Arc::new(Audio::new(vec![vec![1.0; 64]; 2], 1000).unwrap());
+        let quiet = Play {
+            bus: group,
+            gain: 1e-6,
+            looping: Loop::Whole,
+            ..Default::default()
+        };
+        let id = h.play(audio, &quiet).unwrap();
+        QUIET.with(|q| q.set(Some(id)));
     }
     if !matches!(path, Path::Plain) {
         h.set_effects(
@@ -229,6 +246,11 @@ fn tapped((mut m, h): (Mixer, MixerHandle), path: Path, block: usize) -> (Vec<f3
     }
     drop(views);
     drop(chunks);
+    if let Path::Virtual = path {
+        let quiet = QUIET.with(Cell::get).unwrap();
+        let state = h.voice_status(quiet).unwrap().state;
+        assert_eq!(state, VoiceState::Virtual, "the quiet voice is virtual");
+    }
     (out, taps)
 }
 fn taps_len(ids: &[BusId]) -> usize {
@@ -370,8 +392,12 @@ fn mute_gates_the_routes_and_solo_the_inputs() {
     // input; a, upstream of echo, and echo itself are captured.
     // The group's delay still rings from frame 900, but its taps are silent.
     let after = |t: &[f32]| t[2 * 900..2 * FRAMES].to_vec();
-    assert!(!loud(&after(tap(&taps, "group", TapPoint::PreFader))));
-    assert!(!loud(&after(tap(&taps, "b", TapPoint::PreFader))));
+    for point in POINTS {
+        for name in ["group", "b"] {
+            let silent = after(tap(&taps, name, point));
+            assert!(silent.iter().all(|&s| s == 0.0), "{name} {point:?}");
+        }
+    }
     assert!(loud(&after(tap(&taps, "a", TapPoint::PostFader))));
     assert!(loud(&after(tap(&taps, "echo", TapPoint::PostFader))));
 }
