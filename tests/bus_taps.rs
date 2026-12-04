@@ -47,8 +47,14 @@ enum Path {
     Plain,
     /// Inserts with a sidechain key and saturation, flat routing.
     Effects,
-    /// A routing graph with a group, a pre-fader return, mute and solo.
+    /// A routing graph with a delayed group, a pre-fader return, mute and solo.
     Routing,
+    /// The routing graph with virtual voices, which split segments on a quantum.
+    Virtual,
+}
+const PATHS: [Path; 4] = [Path::Plain, Path::Effects, Path::Routing, Path::Virtual];
+fn routed(path: Path) -> bool {
+    matches!(path, Path::Routing | Path::Virtual)
 }
 
 /// A stereo 1 kHz mixer with buses a, b, group and echo, playing a looping
@@ -69,6 +75,7 @@ fn scene_with(path: Path, limiter: Option<MasterLimiter>, mute: bool) -> (Mixer,
         queue: 64,
         buses: vec!["a".into(), "b".into(), "group".into(), "echo".into()],
         limiter,
+        virtual_voices: matches!(path, Path::Virtual).then(VirtualVoices::default),
         ..Default::default()
     })
     .unwrap();
@@ -112,7 +119,18 @@ fn scene_with(path: Path, limiter: Option<MasterLimiter>, mute: bool) -> (Mixer,
         )
         .unwrap();
     }
-    if let Path::Routing = path {
+    if routed(path) {
+        // A delay on the group, whose tail rings on after the solo leaves it out.
+        h.set_effects(
+            group,
+            &[Effect::Delay(Delay {
+                time: EffectTime::Seconds(0.007),
+                max_seconds: 0.05,
+                feedback: 0.7,
+                mix: 0.5,
+            })],
+        )
+        .unwrap();
         let send = |destination, gain, position| BusSend {
             destination,
             gain,
@@ -232,17 +250,25 @@ fn render_plain(path: Path, block: usize) -> Vec<f32> {
 fn loud(samples: &[f32]) -> bool {
     samples.iter().any(|s| s.abs() > 1e-3)
 }
+/// Sample bits, so that +0.0 and -0.0 differ.
+fn bits(samples: &[f32]) -> Vec<u32> {
+    samples.iter().map(|s| s.to_bits()).collect()
+}
 
 #[test]
 fn taps_leave_the_output_unchanged_and_ignore_the_block_size() {
-    for path in [Path::Plain, Path::Effects, Path::Routing] {
+    for path in PATHS {
         let (out, taps) = render_tapped(path, 37);
-        assert_eq!(out, render_plain(path, 37), "{path:?}: output");
         assert!(loud(&out), "{path:?}");
-        let (out_256, taps_256) = render_tapped(path, 256);
-        assert_eq!(out_256, render_plain(path, 256), "{path:?}: output");
-        for (i, (t, u)) in taps.iter().zip(&taps_256).enumerate() {
-            assert_eq!(t, u, "{path:?}: tap {i} by block size");
+        // 1500 frames in one call cross the mixer's internal 256-frame block.
+        for block in [37, 256, FRAMES] {
+            let (tapped_out, tapped_taps) = render_tapped(path, block);
+            let plain = render_plain(path, block);
+            assert_eq!(bits(&tapped_out), bits(&plain), "{path:?}: output");
+            assert_eq!(bits(&tapped_out), bits(&out), "{path:?}: {block}");
+            for (i, (t, u)) in taps.iter().zip(&tapped_taps).enumerate() {
+                assert_eq!(bits(t), bits(u), "{path:?}: tap {i} in blocks of {block}");
+            }
         }
         // Every bus is heard at both points somewhere, pause fades included.
         for (i, t) in taps.iter().enumerate() {
@@ -255,14 +281,14 @@ fn taps_leave_the_output_unchanged_and_ignore_the_block_size() {
 
 #[test]
 fn taps_follow_the_documented_placement() {
-    for path in [Path::Plain, Path::Effects, Path::Routing] {
+    for path in PATHS {
         let (_out, taps) = render_tapped(path, 64);
         let (pre, post) = (
             tap(&taps, "a", TapPoint::PreFader),
             tap(&taps, "a", TapPoint::PostFader),
         );
         // Before the gain ramp, a is at unity gain (and centered off the graph).
-        if let Path::Routing = path {
+        if routed(path) {
             // Pan -0.4 keeps the left channel and scales the right by 0.6.
             for f in 0..200 {
                 assert_eq!(post[2 * f], pre[2 * f], "{path:?}: {f}");
@@ -289,12 +315,23 @@ fn taps_follow_the_documented_placement() {
         let b = tap(&taps, "b", TapPoint::PreFader);
         assert!(b[1400..1600].iter().all(|&s| s == 0.0), "{path:?}");
         assert!(loud(&b[1200..1400]) && loud(&b[1600..1800]), "{path:?}");
+        // At unity gain and centered, b's pre-fader tap carries the pause fades
+        // its post-fader tap does.
+        let b_post = tap(&taps, "b", TapPoint::PostFader);
+        assert_eq!(bits(b), bits(b_post), "{path:?}");
+        if routed(path) {
+            // Echo, without inserts, receives only a's pre-fader send at 0.5.
+            let echo = tap(&taps, "echo", TapPoint::PreFader);
+            let sent: Vec<f32> = pre.iter().map(|&s| (s as f64 * 0.5) as f32).collect();
+            assert_eq!(echo, &sent[..], "{path:?}");
+            assert!(loud(echo), "{path:?}");
+        }
     }
 }
 
 #[test]
 fn the_master_tap_is_the_output_before_the_limiter() {
-    for path in [Path::Plain, Path::Effects, Path::Routing] {
+    for path in PATHS {
         let (mut m, _h) = scene(path);
         let mut out = vec![0.0; FRAMES * 2];
         let mut master = vec![0.0; FRAMES * 2];
@@ -308,7 +345,7 @@ fn the_master_tap_is_the_output_before_the_limiter() {
         let (mut unlimited, _h) = scene_with(path, None, true);
         let mut free = vec![0.0; FRAMES * 2];
         unlimited.render(&mut free);
-        assert_eq!(master, free, "{path:?}");
+        assert_eq!(bits(&master), bits(&free), "{path:?}");
         // The impulses peak above the ceiling, so the limited output differs.
         let peak = master.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         assert!(peak > 0.3, "{path:?}: {peak}");
@@ -331,7 +368,8 @@ fn mute_gates_the_routes_and_solo_the_inputs() {
     assert!(loud(&group));
     // Soloed echo leaves the group out and b, on no path through it, discards its
     // input; a, upstream of echo, and echo itself are captured.
-    let after = |t: &[f32]| t[2 * 950..2 * FRAMES].to_vec();
+    // The group's delay still rings from frame 900, but its taps are silent.
+    let after = |t: &[f32]| t[2 * 900..2 * FRAMES].to_vec();
     assert!(!loud(&after(tap(&taps, "group", TapPoint::PreFader))));
     assert!(!loud(&after(tap(&taps, "b", TapPoint::PreFader))));
     assert!(loud(&after(tap(&taps, "a", TapPoint::PostFader))));

@@ -298,7 +298,8 @@ pub enum TapPoint {
     /// pre-fader send reads. On [`BusId::MASTER`], the mix before the master gain.
     PreFader,
     /// After the bus's gain and pan: what its main output reads. On
-    /// [`BusId::MASTER`], the final mix before the limiter.
+    /// [`BusId::MASTER`], the final mix before the limiter, which a look-ahead
+    /// delays in the output.
     #[default]
     PostFader,
 }
@@ -306,9 +307,10 @@ pub enum TapPoint {
 /// A read-only capture of one bus over the frames of a
 /// [`Mixer::render_with_taps`] (#120). Taps read the bus after its inputs, so
 /// a destination hears only the routes that reach it, and a bus a solo leaves out
-/// of every path discards its input and captures silence. Mute gates only the
+/// of every path captures silence, insert tails included. Mute gates only the
 /// routes and key out of a bus: a muted bus still captures its own signal. Named
-/// bus taps exclude the master gain and pause.
+/// bus taps exclude the master gain and pause fade; a paused master freezes and
+/// silences them.
 #[derive(Debug)]
 pub struct Tap<'a> {
     pub bus: BusId,
@@ -953,8 +955,11 @@ impl Mixer {
     /// same frames (#120). Taps only read: the output, voices, effects, detector
     /// keys, mute/solo and routing are exactly those of a plain render. Each tap's
     /// `out` must be as long as `out`; it is overwritten from its start, and is
-    /// silent where its bus is paused. Allocates nothing, takes no lock and does
-    /// not block. With an invalid tap, nothing is rendered.
+    /// silent where its bus is paused. A valid call allocates nothing, takes no
+    /// lock and does not block. A tap whose bus index this mixer lacks, or whose
+    /// length differs, returns `InvalidArgument` (with an allocated message) and
+    /// nothing is rendered. A [`BusId`] carries no mixer identity: a bus of another
+    /// mixer whose index this mixer has taps this mixer's bus at that index.
     pub fn render_with_taps(&mut self, out: &mut [f32], taps: &mut [Tap<'_>]) -> Result<()> {
         for tap in taps.iter() {
             if tap.bus.0 >= self.buses.len() {

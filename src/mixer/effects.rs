@@ -879,7 +879,11 @@ impl Mixer {
                     }
                 }
                 bus.effect_clock += frames as u64;
-                super::tap_pre(taps, b, at, buffer, &bus.pause, first, ch);
+                // A bus that solo leaves off every path is silent in its taps too,
+                // even while its inserts ring out.
+                if node.audible {
+                    super::tap_pre(taps, b, at, buffer, &bus.pause, first, ch);
+                }
                 for (i, frame) in buffer.chunks_exact_mut(ch).enumerate() {
                     let at = first + i as u64;
                     let pause = bus.pause.value(at);
@@ -899,8 +903,10 @@ impl Mixer {
                         *sample = (*sample as f64 * (gain * pan)) as f32;
                     }
                 }
-                // Taps read the bus before mute and solo gate its routes.
-                super::tap_post(taps, b, at, buffer);
+                // Taps read the bus before mute gates its routes.
+                if node.audible {
+                    super::tap_post(taps, b, at, buffer);
+                }
                 if node.muted || !node.audible {
                     buffer.fill(0.0);
                     if pre {
