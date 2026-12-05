@@ -277,6 +277,13 @@
 //! 24 dB/octave low-pass with saturating feedback that self-oscillates from Q 9.1,
 //! and `drive` (0..=100, ladder only) adds up to 24 dB of input gain; see
 //! `docs/sync-ladder.md`.
+//! Morphing wavetables (#133): `table=basic|pulse|HEX/HEX/...` replaces the first
+//! oscillator of every unison layer with frames scanned by a position:
+//! `table-pos` (0..=100), plus `table-env` (-100..=100 points) with `table-adsr`
+//! and `lfo-table` (depth 0..=100), or the `table-position` and
+//! `table-lfo-depth` controls. Reads are band-limited per octave, crossfaded so
+//! glides change brightness smoothly; see [`MorphTable`] and
+//! `docs/wavetable-morph.md`.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
@@ -485,6 +492,8 @@ pub use fm::{
     MAX_FM_TEXT_BYTES, MAX_FM_UNISON_VOICES, read_dx7, read_dx7_raw_bank, write_dx7_bank,
     write_dx7_voice,
 };
+mod morph;
+pub use morph::{MAX_FRAME_SAMPLES, MAX_TABLE_FRAMES, MorphTable, TableFrames};
 mod parse;
 mod pluck;
 pub use pluck::Pluck;

@@ -1,7 +1,7 @@
 use super::{Parsed, Pos};
 use crate::synth::{
-    Duty, Envelope, FilterMode, Instrument, Lfo, LfoRate, SecondOscillator, SubOscillator,
-    Synthwave, VoiceFilter, Waveform,
+    Duty, Envelope, FilterMode, Instrument, Lfo, LfoRate, MAX_FRAME_SAMPLES, MAX_TABLE_FRAMES,
+    MorphTable, SecondOscillator, SubOscillator, Synthwave, TableFrames, VoiceFilter, Waveform,
 };
 use std::collections::BTreeSet;
 
@@ -33,6 +33,10 @@ pub(super) fn is_key(key: &str) -> bool {
             | "osc2-adsr"
             | "sub"
             | "sub-level"
+            | "table"
+            | "table-pos"
+            | "table-env"
+            | "table-adsr"
     ) || key.starts_with("lfo-")
 }
 fn number(s: &str, pos: Pos) -> Parsed<i64> {
@@ -96,6 +100,8 @@ pub(super) fn apply(
     let (mut osc2_wave, mut osc2_option) = (None, None);
     let mut sub = SubOscillator::default();
     let (mut sub_octaves, mut sub_option) = (None, None);
+    let mut table = MorphTable::default();
+    let (mut table_frames, mut table_option) = (None, None);
     let mut seen = BTreeSet::new();
     for (key, value, pos) in options {
         if !seen.insert(key.clone()) {
@@ -213,6 +219,49 @@ pub(super) fn apply(
                 osc2.lfo = Some(lfo(&value, pos, 2400)?);
                 osc2_option = Some(pos);
             }
+            "table" => {
+                table_frames = Some(match value.as_str() {
+                    "basic" => TableFrames::Basic,
+                    "pulse" => TableFrames::Pulse,
+                    _ => {
+                        let frames: Vec<_> = value.split('/').collect();
+                        if frames.len() > MAX_TABLE_FRAMES {
+                            return Err(pos.invalid("A morph table has at most 64 frames"));
+                        }
+                        TableFrames::Custom(
+                            frames
+                                .iter()
+                                .map(|f| super::chip::hex(f, true, MAX_FRAME_SAMPLES, pos))
+                                .collect::<Parsed<_>>()?,
+                        )
+                    }
+                })
+            }
+            "table-pos" => {
+                table.position = range(0, 100)? as u8;
+                table_option = Some(pos);
+            }
+            "table-env" => {
+                table.envelope_amount = range(-100, 100)? as i8;
+                table_option = Some(pos);
+            }
+            "table-adsr" => {
+                let parts: Vec<_> = value.split(',').collect();
+                let [a, d, s, r] = parts.as_slice() else {
+                    return Err(pos.syntax("table-adsr needs attack,decay,sustain,release"));
+                };
+                table.envelope = Envelope {
+                    attack_ms: bounded(a, 0, 60000, pos)? as u32,
+                    decay_ms: bounded(d, 0, 60000, pos)? as u32,
+                    sustain: bounded(s, 0, 100, pos)? as u8,
+                    release_ms: bounded(r, 0, 60000, pos)? as u32,
+                };
+                table_option = Some(pos);
+            }
+            "lfo-table" => {
+                table.lfo = Some(lfo(&value, pos, 100)?);
+                table_option = Some(pos);
+            }
             "sub" => sub_octaves = Some(range(1, 2)? as u8),
             "sub-level" => {
                 sub.level = range(0, 100)? as u8;
@@ -238,6 +287,12 @@ pub(super) fn apply(
         wide.sub = Some(sub);
     } else if let Some(pos) = sub_option {
         return Err(pos.invalid("sub-level needs sub=OCTAVES"));
+    }
+    if let Some(frames) = table_frames {
+        table.frames = frames;
+        instrument.morph = Some(table);
+    } else if let Some(pos) = table_option {
+        return Err(pos.invalid("Morph-table parameters need table=FRAMES"));
     }
     wide.validate().map_err(|e| first.wrap(e))?;
     instrument.synthwave = Some(wide);

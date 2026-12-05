@@ -195,3 +195,7 @@ required-features = ["synth"]
 [[example]]
 name = "sync_ladder"
 required-features = ["synth"]
+
+[[example]]
+name = "wavetable_morph"
+required-features = ["synth"]

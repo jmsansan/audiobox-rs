@@ -166,6 +166,8 @@ impl Plan {
                     SubLevel => Some(s.sub?.level as f64),
                     Osc2PitchCents => s.osc2.map(|_| 0.0),
                     Osc2LfoDepth => Some(s.osc2?.lfo?.depth as f64),
+                    TablePosition => Some(self.wide.as_ref()?.morph()?.position as f64),
+                    TableLfoDepth => Some(self.wide.as_ref()?.morph()?.lfo?.depth as f64),
                     _ => None,
                 }
             }
@@ -181,7 +183,7 @@ impl Plan {
             wide: instrument
                 .synthwave
                 .filter(|_| instrument.chip.is_none())
-                .map(|s| WidePlan::new(s, rate, tempo)),
+                .map(|s| WidePlan::new(s, rate, tempo, instrument.morph.as_ref())),
             voices: match (instrument.synthwave, &instrument.fm, instrument.pluck) {
                 (Some(s), ..) => s.voices as usize,
                 (_, Some(f), _) => f.voices as usize,

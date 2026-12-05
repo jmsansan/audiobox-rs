@@ -363,6 +363,17 @@ impl Oscillator {
         let increment = (clock / sample_rate as f64 * ONE as f64).round() as u64;
         self.noise(increment)
     }
+    /// Returns the current phase in turns, then advances by one frame as a tone
+    /// would, so [`Oscillator::wrap`] reports the interval for a synced
+    /// oscillator. For sources that read their own tables, such as a morph table.
+    pub(super) fn advance(&mut self, frequency: f64, sample_rate: u32) -> f64 {
+        let rate = sample_rate.max(1) as f64;
+        let increment = (clamp_frequency(frequency, rate) / rate * ONE as f64).round() as u64;
+        let t = (self.phase & FRACTION) as f64 / ONE as f64;
+        self.phase = (self.phase & FRACTION) + increment;
+        self.increment = increment;
+        t
+    }
     fn tone(&mut self, shape: Shape, frequency: f64, sample_rate: u32) -> f64 {
         let rate = sample_rate.max(1) as f64;
         let increment = (clamp_frequency(frequency, rate) / rate * ONE as f64).round() as u64;

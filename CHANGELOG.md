@@ -4,6 +4,11 @@
 
 ### Changed
 
+- `synth::Instrument` has a new public field, `morph`, and
+  `synth::ControlParameter` two new variants, `TablePosition` and
+  `TableLfoDepth` (#133). Struct literals need the field, or
+  `..Instrument::default()`, and exhaustive matches the variants.
+
 - An ADSR voice silenced by a release of 0 now forgets its level once it has
   rendered an idle frame (#188). Before, it kept the level it had reached, so a
   later note on it attacked from that level and skipped its attack
@@ -39,6 +44,15 @@
   `..Instrument::default()`.
 
 ### Added
+
+- Morphing wavetables (#133): `table=basic|pulse|HEX/...` replaces a synthwave
+  voice's first oscillator with up to 64 single-cycle frames, scanned by a
+  position (`table-pos`) with its own envelope (`table-env`, `table-adsr`), LFO
+  (`lfo-table`) and the `table-position` and `table-lfo-depth` controls. Frames
+  crossfade linearly; every read is band-limited by per-octave tables that
+  crossfade with pitch, so no harmonic above Nyquist is read. Typed as
+  `synth::MorphTable` and `synth::TableFrames`. Existing scores render the same
+  bytes. `docs/wavetable-morph.md` documents the design and measurements.
 
 - Hard sync and a ladder filter (#127): `osc2-sync=on` restarts the second
   oscillator at each cycle of the first, with PolyBLEP-corrected resets; its
