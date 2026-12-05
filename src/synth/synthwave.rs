@@ -13,10 +13,11 @@ pub enum FilterMode {
     HighPass,
     BandPass,
     /// Four one-pole low-pass stages in a resonant feedback loop, in the style of
-    /// the transistor ladder: 24 dB/octave, -12 dB at the cutoff without
-    /// resonance. `resonance` maps linearly from Q 0.5 (no feedback) to Q 10
+    /// the transistor ladder: 24 dB/octave, and for small signals -12 dB at the
+    /// cutoff without resonance. `resonance` maps linearly from Q 0.5 (no feedback) to Q 10
     /// (feedback 4.4; the loop oscillates above 4, from Q 9.1). The input is
-    /// compensated so the bass keeps unity gain as the resonance rises, and the
+    /// compensated so the bass keeps unity small-signal gain as the resonance
+    /// rises, and the
     /// loop saturates softly, so it stays bounded at any setting. See
     /// `docs/sync-ladder.md`.
     Ladder,
@@ -138,7 +139,7 @@ pub struct SecondOscillator {
     /// Hard sync (#127): the first oscillator of the layer restarts this one's
     /// cycle at every one of its own, so this one's pitch shapes the timbre
     /// rather than the note. A synced pulse takes the set width but not the
-    /// width LFO.
+    /// width LFO, and a width change waits for the next reset.
     pub sync: bool,
     /// Pitch envelope of this oscillator, an ADSR with the amplitude envelope's
     /// units and bounds, scaled by `envelope_cents`.

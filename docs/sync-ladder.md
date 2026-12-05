@@ -28,7 +28,9 @@ The second oscillator's pitch can move on its own:
 
 These work without sync too, as a pitch envelope or vibrato on the second
 oscillator alone. A synced pulse takes the voice's set width (`pw`, or its
-control) but not the width LFO.
+control) but not the width LFO. A width change takes effect at the next reset,
+the start of a cycle, so it never moves an edge across the phase (which would
+step the wave without a correction).
 
 The typed equivalents are the `SecondOscillator` fields `sync`, `envelope`,
 `envelope_cents` and `lfo`.
@@ -37,7 +39,10 @@ The typed equivalents are the `SecondOscillator` fields `sync`, `envelope`,
 The first oscillator reports where its phase wrapped (`after`, the fraction of
 the interval after the wrap). A synced oscillator does not reuse the
 free-running oscillator's edge corrections, which assume the phase runs on.
-Instead it walks the interval's own trajectory:
+Instead it walks the interval's own trajectory. Every position (the edges, the
+reset point, the restarted phase) is a 32.32 fixed-point phase, so which side of
+an edge a reset falls on is decided exactly and the same way for the lobes and
+the next sample:
 - **Before the reset:** the slave's own edges (a saw's wrap, a pulse's two
   edges) and corners (a triangle's) are found on its free path up to the
   reset. An edge exactly at the reset is left to the reset.
@@ -51,8 +56,9 @@ Instead it walks the interval's own trajectory:
 Each step gets PolyBLEP lobes and each corner PolyBLAMP lobes, the first on
 this sample and the second carried to the next. Both lobes use the interval's
 own increment, so a pitch change between samples cannot leave half a
-correction. A stopped slave (zero increment) has no edges of its own, and a
-reset at its cycle's start has no jump.
+correction. A stopped slave (zero increment) has no edges of its own. A reset
+then jumps it from its current value (a pulse sitting on its falling edge is
+low) to the cycle's start, with a corrected step.
 
 Between the note's harmonics only aliasing remains. The unit test in
 `src/synth/wave.rs` measures that floor against naive resets. It is about 600
@@ -68,8 +74,8 @@ width every sample. As elsewhere, aliasing is strongly reduced, not removed.
 stages with zero-delay feedback, the loop solved and then saturated (Zavalishin,
 *The Art of VA Filter Design*, ch. 5). It takes the usual `cutoff`, `keytrack`,
 `filter-env` and `filter-adsr`, the cutoff LFO and the cutoff control:
-- **Cutoff.** At the cutoff the gain is -12 dB without resonance (each stage
-  gives -3 dB). Above it, the slope approaches 24 dB per octave, against 12 for
+- **Cutoff.** For small signals, the gain at the cutoff is -12 dB without
+  resonance (each stage gives -3 dB). Above it, the slope approaches 24 dB per octave, against 12 for
   `lowpass`.
 - **Resonance.** `resonance` keeps its Q range, 50..=1000 for Q 0.5..=10. Q maps
   linearly to a loop feedback of 0..=4.4. The loop self-oscillates above 4

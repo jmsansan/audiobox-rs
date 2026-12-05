@@ -247,13 +247,15 @@ impl Oscillator {
     /// phase restarts at zero when `reset` is `Some(after)`, `after` of the
     /// coming interval before the next sample. Every discontinuity in the
     /// interval, the slave's own edges and corners before and after the reset
-    /// and the reset's jump in value and slope, is found on the interval's own
-    /// trajectory and band-limited with a PolyBLEP (steps) or PolyBLAMP
-    /// (corners): one lobe on this sample, the other deferred to the next. So
-    /// an edge the reset pre-empts is never corrected, an edge that coincides
-    /// with the reset is corrected once, and a pitch change between samples
-    /// cannot split a lobe pair. `width`, when given, replaces a pulse's duty
-    /// (clamped to 0.01..=0.99).
+    /// and the reset's jump in value and slope, is located in the fixed-point
+    /// phase, so boundary cases are decided exactly, and band-limited with a
+    /// PolyBLEP (steps) or PolyBLAMP (corners): one lobe on this sample, the
+    /// other deferred to the next, both at the interval's own increment. So an
+    /// edge the reset pre-empts is never corrected, an edge that coincides with
+    /// the reset is corrected once, and a pitch change between samples cannot
+    /// split a lobe pair. `width`, when given, replaces a pulse's duty (clamped
+    /// to 0.01..=0.99); a change takes effect at the next reset, the start of a
+    /// cycle, so it never moves an edge across the phase.
     pub(super) fn next_synced(
         &mut self,
         waveform: Waveform,
@@ -262,47 +264,65 @@ impl Oscillator {
         sample_rate: u32,
         reset: Option<f64>,
     ) -> f64 {
-        let shape = match waveform {
-            Waveform::Pulse(duty) => Shape::Pulse(
-                width
-                    .filter(|w| w.is_finite())
-                    .map_or(duty.fraction(), |w| w.clamp(0.01, 0.99)),
-            ),
+        let duty = match waveform {
+            Waveform::Pulse(duty) => width
+                .filter(|w| w.is_finite())
+                .map_or(duty.fraction(), |w| w.clamp(0.01, 0.99)),
+            _ => 0.5,
+        };
+        if self.width.is_nan() {
+            self.width = duty;
+        }
+        let shape = |width: f64| match waveform {
+            Waveform::Pulse(_) => Shape::Pulse(width),
             Waveform::Triangle => Shape::Triangle,
             _ => Shape::Sawtooth,
         };
+        let current = shape(self.width);
         let rate = sample_rate.max(1) as f64;
         let increment = (clamp_frequency(frequency, rate) / rate * ONE as f64).round() as u64;
         let dt = increment as f64 / ONE as f64;
         let start = self.phase & FRACTION;
-        let t0 = start as f64 / ONE as f64;
+        let end = start + increment;
         self.increment = increment;
-        let mut value = naive(shape, t0) + self.pending;
+        let mut value = right_value(current, start, dt).0 + self.pending;
         // Lobes on this sample and on the next.
         let (mut now, mut next) = (0.0, 0.0);
-        // The slave's own discontinuities at phases in (from, to] (or
-        // (from, to) when `open`), `base` of the interval after this sample.
-        let natural = |from: f64, to: f64, open: bool, base: f64, now: &mut f64, next: &mut f64| {
-            if dt <= 0.0 {
-                return;
-            }
+        // The slave's own discontinuities at phases in (from, to], or
+        // (from, to) when `open`, reached `offset` phase units into the interval.
+        let natural = |shape: Shape,
+                       from: u64,
+                       to: u64,
+                       open: bool,
+                       offset: u64,
+                       now: &mut f64,
+                       next: &mut f64| {
             for (at, step, slope) in edges(shape, dt) {
                 if at > from && (at < to || (!open && at == to)) {
-                    let after = 1.0 - (base + (at - from) / dt);
+                    let after = 1.0 - (offset + at - from) as f64 / increment as f64;
                     lobes(after, step, slope, now, next);
                 }
             }
         };
         if let Some(after) = reset {
-            let after = after.clamp(0.0, 1.0);
-            let base = 1.0 - after;
-            let at = t0 + base * dt;
-            natural(t0, at, true, 0.0, &mut now, &mut next);
-            // The phase just before the reset, 0..=1 (1: at the very end of a
-            // cycle, an edge at 1 not yet taken), and the jumps to phase 0.
-            let before = if at > 1.0 { at - 1.0 } else { at };
-            let (left, left_slope) = left_limit(shape, before, dt);
-            let (zero, zero_slope) = left_limit(shape, 0.0, dt);
+            let cut = start + ((1.0 - after.clamp(0.0, 1.0)) * increment as f64).round() as u64;
+            natural(current, start, cut, true, 0, &mut now, &mut next);
+            // The value and slope just before the reset: the limit from below,
+            // or the sample's own when the phase has not moved.
+            let (left, left_slope) = if cut == start {
+                right_value(current, start, dt)
+            } else {
+                left_limit(current, if cut > ONE { cut - ONE } else { cut }, dt)
+            };
+            // The width changes at the start of a cycle.
+            self.width = duty;
+            let restarted = shape(duty);
+            let (zero, zero_slope) = right_value(restarted, 0, dt);
+            let after = if increment == 0 {
+                after.clamp(0.0, 1.0)
+            } else {
+                (end - cut) as f64 / increment as f64
+            };
             lobes(
                 after,
                 zero - left,
@@ -310,11 +330,19 @@ impl Oscillator {
                 &mut now,
                 &mut next,
             );
-            natural(0.0, after * dt, false, base, &mut now, &mut next);
-            self.phase = (after * increment as f64).round() as u64;
+            natural(
+                restarted,
+                0,
+                end - cut,
+                false,
+                cut - start,
+                &mut now,
+                &mut next,
+            );
+            self.phase = end - cut;
         } else {
-            natural(t0, t0 + dt, false, 0.0, &mut now, &mut next);
-            self.phase = start + increment;
+            natural(current, start, end, false, 0, &mut now, &mut next);
+            self.phase = end;
         }
         if self.aliasing == Aliasing::BandLimited {
             value += now;
@@ -397,53 +425,59 @@ enum Shape {
     Sawtooth,
 }
 
-/// The raw value of `shape` at phase `t` in 0..1.
-fn naive(shape: Shape, t: f64) -> f64 {
+/// The discontinuities of `shape` at fixed-point phases in (0, 2), in order:
+/// the phase, the step in value and the change of slope (per sample, at
+/// increment `dt`).
+fn edges(shape: Shape, dt: f64) -> [(u64, f64, f64); 3] {
+    let never = (u64::MAX, 0.0, 0.0);
     match shape {
         Shape::Pulse(d) => {
-            if t < d {
-                1.0
-            } else {
-                -1.0
-            }
+            let d = pulse_edge(d);
+            [(d, -2.0, 0.0), (ONE, 2.0, 0.0), (ONE + d, -2.0, 0.0)]
         }
-        Shape::Sawtooth => 2.0 * t - 1.0,
-        Shape::Triangle => {
-            if t < 0.5 {
-                4.0 * t - 1.0
-            } else {
-                3.0 - 4.0 * t
-            }
-        }
-    }
-}
-
-/// The discontinuities of `shape` at phases in (0, 2), in order: the phase,
-/// the step in value and the change of slope (per sample, at increment `dt`).
-fn edges(shape: Shape, dt: f64) -> [(f64, f64, f64); 3] {
-    let never = (f64::INFINITY, 0.0, 0.0);
-    match shape {
-        Shape::Pulse(d) => [(d, -2.0, 0.0), (1.0, 2.0, 0.0), (1.0 + d, -2.0, 0.0)],
-        Shape::Sawtooth => [(1.0, -2.0, 0.0), never, never],
+        Shape::Sawtooth => [(ONE, -2.0, 0.0), never, never],
         Shape::Triangle => [
-            (0.5, 0.0, -8.0 * dt),
-            (1.0, 0.0, 8.0 * dt),
-            (1.5, 0.0, -8.0 * dt),
+            (ONE / 2, 0.0, -8.0 * dt),
+            (ONE, 0.0, 8.0 * dt),
+            (ONE + ONE / 2, 0.0, -8.0 * dt),
         ],
     }
 }
 
-/// The value and slope (per sample) of `shape` approaching phase `t` in 0..=1
-/// from below, except that 0 gives the values at the start of a cycle.
-fn left_limit(shape: Shape, t: f64, dt: f64) -> (f64, f64) {
+/// A pulse's falling edge as a fixed-point phase.
+fn pulse_edge(d: f64) -> u64 {
+    (d * ONE as f64).round() as u64
+}
+
+/// The value and slope (per sample) of `shape` approaching the fixed-point
+/// phase `t` in 1..=ONE from below.
+fn left_limit(shape: Shape, t: u64, dt: f64) -> (f64, f64) {
+    let x = t as f64 / ONE as f64;
     match shape {
-        Shape::Pulse(d) => (if t <= d { 1.0 } else { -1.0 }, 0.0),
-        Shape::Sawtooth => (2.0 * t - 1.0, 2.0 * dt),
+        Shape::Pulse(d) => (if t <= pulse_edge(d) { 1.0 } else { -1.0 }, 0.0),
+        Shape::Sawtooth => (2.0 * x - 1.0, 2.0 * dt),
         Shape::Triangle => {
-            if t <= 0.5 {
-                (4.0 * t - 1.0, 4.0 * dt)
+            if t <= ONE / 2 {
+                (4.0 * x - 1.0, 4.0 * dt)
             } else {
-                (3.0 - 4.0 * t, -4.0 * dt)
+                (3.0 - 4.0 * x, -4.0 * dt)
+            }
+        }
+    }
+}
+
+/// The value and slope (per sample) of `shape` at, and just after, the
+/// fixed-point phase `t` in 0..ONE: an edge at `t` has already happened.
+fn right_value(shape: Shape, t: u64, dt: f64) -> (f64, f64) {
+    let x = t as f64 / ONE as f64;
+    match shape {
+        Shape::Pulse(d) => (if t < pulse_edge(d) { 1.0 } else { -1.0 }, 0.0),
+        Shape::Sawtooth => (2.0 * x - 1.0, 2.0 * dt),
+        Shape::Triangle => {
+            if t < ONE / 2 {
+                (4.0 * x - 1.0, 4.0 * dt)
+            } else {
+                (3.0 - 4.0 * x, -4.0 * dt)
             }
         }
     }
@@ -819,6 +853,72 @@ mod tests {
                 assert!(x.is_finite() && x.abs() <= 3.0, "{waveform:?} {n}: {x}");
             }
         }
+    }
+
+    #[test]
+    fn synced_boundaries_are_decided_in_the_fixed_point_phase() {
+        let rate = 1u32 << 20;
+        let hz = |turns: f64| turns * rate as f64;
+        let pulse = Waveform::Pulse(Duty::Quarter);
+        // An edge reached exactly at the end of the restarted part is taken
+        // once, at the sample: a stopped slave then sits at its midpoint.
+        let mut s = Oscillator::new(Aliasing::BandLimited);
+        s.next_synced(pulse, Some(0.4), hz(0.5), rate, Some(0.8));
+        let x = s.next_synced(pulse, Some(0.4), 0.0, rate, None);
+        assert!(x.abs() < 1e-12, "{x}");
+        // A reset exactly at the wrapped falling edge pre-empts it: only the
+        // wrap's rising edge is corrected, then the restarted cycle's fall.
+        let mut s = Oscillator::new(Aliasing::BandLimited);
+        s.phase = ONE / 8 * 7;
+        let a = s.next_synced(pulse, None, hz(0.5), rate, Some(0.25));
+        let b = s.next_synced(pulse, None, hz(0.5), rate, None);
+        assert_eq!((a, b), (-0.4375, 0.375));
+        // A stopped pulse sitting on its falling edge is low: a reset jumps it
+        // up by a full, corrected step.
+        let mut s = Oscillator::new(Aliasing::BandLimited);
+        s.phase = ONE / 4;
+        let a = s.next_synced(pulse, None, 0.0, rate, Some(0.5));
+        let b = s.next_synced(pulse, None, 0.0, rate, None);
+        assert_eq!((a, b), (-0.75, 0.75));
+    }
+
+    #[test]
+    fn a_synced_pulse_changes_width_at_its_next_reset() {
+        let rate = 1u32 << 20;
+        let (mut m, mut s) = (
+            Oscillator::new(Aliasing::BandLimited),
+            Oscillator::new(Aliasing::BandLimited),
+        );
+        // The width flips every sample on a low note: no unsmoothed steps.
+        let x: Vec<f64> = (0..20_000)
+            .map(|n| {
+                m.next(Waveform::Sawtooth, 0.0031 * rate as f64, rate);
+                let width = if n % 2 == 0 { 0.2 } else { 0.8 };
+                s.next_synced(
+                    Waveform::Pulse(Duty::Half),
+                    Some(width),
+                    0.0047 * rate as f64,
+                    rate,
+                    m.wrap(),
+                )
+            })
+            .collect();
+        assert!(largest_step(&x) <= 1.5, "{}", largest_step(&x));
+        // Between resets the width holds.
+        let mut s = Oscillator::new(Aliasing::BandLimited);
+        s.phase = ONE / 2;
+        s.next_synced(Waveform::Pulse(Duty::Half), Some(0.75), 0.0, rate, None);
+        let x = s.next_synced(Waveform::Pulse(Duty::Half), Some(0.25), 0.0, rate, None);
+        assert_eq!(x, 1.0);
+        let x = s.next_synced(
+            Waveform::Pulse(Duty::Half),
+            Some(0.25),
+            0.0,
+            rate,
+            Some(0.5),
+        );
+        let y = s.next_synced(Waveform::Pulse(Duty::Half), Some(0.25), 0.0, rate, None);
+        assert_eq!((x, y), (1.0, 1.0));
     }
     /// Hann-windowed magnitude of `x` at `f` turns per sample.
     fn magnitude(x: &[f64], f: f64) -> f64 {
