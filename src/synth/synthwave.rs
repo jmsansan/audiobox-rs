@@ -821,7 +821,10 @@ mod tests {
         // the bass stays at unity.
         for k in [1.0, 2.0, 3.0, 3.5] {
             let peak = ladder_response(k, 1000.0, small, 1.0);
-            assert!((peak * (4.0 - k) / (1.0 + k) - 1.0).abs() < 0.03, "k={k}: {peak}");
+            assert!(
+                (peak * (4.0 - k) / (1.0 + k) - 1.0).abs() < 0.03,
+                "k={k}: {peak}"
+            );
             let bass = ladder_response(k, 20.0, small, 1.0);
             assert!((bass - 1.0).abs() < 0.02, "k={k}: {bass}");
         }

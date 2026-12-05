@@ -358,4 +358,4 @@ channel bass=@bass l4 o2 a g f e";
     assert!(finite(&audio));
     assert_eq!(hash(&audio), PINNED);
 }
-const PINNED: u64 = 12126186032464584714;
+const PINNED: u64 = 3590421094179944549;

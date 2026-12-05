@@ -33,20 +33,34 @@ control) but not the width LFO.
 The typed equivalents are the `SecondOscillator` fields `sync`, `envelope`,
 `envelope_cents` and `lfo`.
 
-**Band-limiting.** A sync reset is a step at a point inside the sample interval.
+**Band-limiting.** A sync reset is a jump at a point inside the sample interval.
 The first oscillator reports where its phase wrapped (`after`, the fraction of
-the interval after the wrap). The second oscillator then:
-- finds its own value at that instant and the step height `h` back to the start
-  of its cycle;
-- adds the PolyBLEP lobe before the step, `h/2·after²`, to this sample;
-- defers the lobe after it, `-h/2·(1-after)²`, to the next sample, minus the
-  part that its own edge correction at phase zero already applies there;
-- restarts its phase at `after` of its increment.
+the interval after the wrap). A synced oscillator does not reuse the
+free-running oscillator's edge corrections, which assume the phase runs on.
+Instead it walks the interval's own trajectory:
+- **Before the reset:** the slave's own edges (a saw's wrap, a pulse's two
+  edges) and corners (a triangle's) are found on its free path up to the
+  reset. An edge exactly at the reset is left to the reset.
+- **At the reset:** the jump in value back to the cycle's start and, for a
+  triangle, the change of slope. The value before is taken as the limit from
+  below, so an edge the reset coincides with is counted once, and an edge the
+  reset pre-empts (a pulse reset just as it would fall) not at all.
+- **After the reset:** the edges of the restarted phase within the rest of the
+  interval.
 
-Between the note's harmonics only aliasing remains. On a synced saw or square
-the unit test in `src/synth/wave.rs` measures that floor about 600 times lower
-than with naive resets, as for a plain PolyBLEP saw. The test requires a factor
-of 100. As elsewhere, aliasing is strongly reduced, not removed.
+Each step gets PolyBLEP lobes and each corner PolyBLAMP lobes, the first on
+this sample and the second carried to the next. Both lobes use the interval's
+own increment, so a pitch change between samples cannot leave half a
+correction. A stopped slave (zero increment) has no edges of its own, and a
+reset at its cycle's start has no jump.
+
+Between the note's harmonics only aliasing remains. The unit test in
+`src/synth/wave.rs` measures that floor against naive resets. It is about 600
+times lower on a synced saw or square, as for a plain PolyBLEP saw, and about
+700 times lower on a triangle; the test requires 100. Other tests cover a slave
+at the master's own frequency (the same samples as without sync), a pulse reset
+exactly as it would fall (it stays high), a stopped slave, and random pitch and
+width every sample. As elsewhere, aliasing is strongly reduced, not removed.
 
 ## Ladder filter
 
@@ -62,13 +76,15 @@ stages with zero-delay feedback, the loop solved and then saturated (Zavalishin,
   (from Q ≈ 9.1) and rings as a sine at the cutoff. The saturation bounds that
   tone instead of letting it grow.
 - **Passband.** The input is raised by 1 + feedback, so the bass keeps unity
-  gain as the resonance rises. An uncompensated ladder thins out instead. At
-  the cutoff the gain is (1 + k) / (4 - k) for feedback k.
+  gain as the resonance rises. An uncompensated ladder thins out instead. For
+  small signals and feedback k below 4, the gain at the cutoff is
+  (1 + k) / (4 - k). Louder signals saturate, which lowers both the bass and
+  the peak.
 - **Drive.** `drive` (0..=100, ladder only) adds 0 to 24 dB of input gain before
   the loop's saturation, and the output is scaled back by the same gain. Quiet
   input passes as without drive; loud input is compressed and gains harmonics.
-  More drive is therefore denser, not louder. `drive` on another filter mode is
-  refused with `InvalidArgument`.
+  More drive is therefore denser, not louder. A nonzero `drive` on another
+  filter mode is refused with `InvalidArgument`.
 
 The ResonanceQ control applies to the ladder through the same mapping. The
 saturation is `2·tanh(x/2)` using the crate's deterministic `exp`, so renders
@@ -126,4 +142,5 @@ The unit tests check:
 - the ladder's warped response within 0.2 dB, its resonant gain, and its
   bounded self-oscillation at the cutoff;
 - that the synced period and phase follow the master;
-- the reset aliasing floor.
+- the reset aliasing floor for saw, square and triangle, single corrections at
+  coincident or pre-empted edges, a stopped slave, and random pitch and width.
