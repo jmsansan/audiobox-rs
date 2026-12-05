@@ -1,7 +1,8 @@
 //! Opt-in polyphonic, stereo instruments. Legacy instruments keep their sample bits.
 use super::controls::{ControlParameter, Values};
+use super::morph::MorphPlan;
 use super::prepared::BeatClock;
-use super::{Envelope, Oscillator, Waveform};
+use super::{Envelope, MorphTable, Oscillator, Waveform};
 use crate::math::{cos_turns, exp2, sin_turns};
 use crate::{Error, Result};
 
@@ -73,7 +74,7 @@ pub struct Lfo {
     pub depth: u16,
 }
 impl Lfo {
-    fn validate(self, max: u16) -> Result<()> {
+    pub(super) fn validate(self, max: u16) -> Result<()> {
         let rate = match self.rate {
             LfoRate::MilliHertz(n) => (1..=20000).contains(&n),
             LfoRate::Beats {
@@ -354,9 +355,11 @@ pub(super) struct WidePlan {
     osc2_ratio: f64,
     /// The sub-oscillator's frequency ratio to the note.
     sub_ratio: f64,
+    /// The prepared morph table replacing the first oscillator.
+    morph: Option<MorphPlan>,
 }
 impl WidePlan {
-    pub fn new(settings: Synthwave, rate: u32, tempo: u16) -> Self {
+    pub fn new(settings: Synthwave, rate: u32, tempo: u16, morph: Option<&MorphTable>) -> Self {
         let mut ratios = [1.0; 8];
         let mut pans = [0.0; 8];
         for i in 0..settings.unison as usize {
@@ -381,7 +384,12 @@ impl WidePlan {
             sub_ratio: settings
                 .sub
                 .map_or(1.0, |s| if s.octaves == 1 { 0.5 } else { 0.25 }),
+            morph: morph.map(MorphPlan::new),
         }
+    }
+    /// The morph table's settings, if the voice has one.
+    pub fn morph(&self) -> Option<&MorphTable> {
+        self.morph.as_ref().map(|m| &m.settings)
     }
 }
 // Trapezoidal SVF equations: Andrew Simper, Cytomic, 2013.
@@ -475,6 +483,10 @@ pub(super) struct WideVoice {
     /// release.
     osc2_level: f64,
     osc2_released: Option<(u64, f64)>,
+    /// The morph table's position-envelope level, and its age and level at
+    /// release.
+    table_level: f64,
+    table_released: Option<(u64, f64)>,
     pub pitch: f64,
     from: f64,
     target: f64,
@@ -497,6 +509,8 @@ impl WideVoice {
             filter_level: 0.0,
             osc2_level: 0.0,
             osc2_released: None,
+            table_level: 0.0,
+            table_released: None,
             pitch: 0.0,
             from: 0.0,
             target: 0.0,
@@ -520,6 +534,8 @@ impl WideVoice {
             self.filter_level = 0.0;
             self.osc2_level = 0.0;
             self.osc2_released = None;
+            self.table_level = 0.0;
+            self.table_released = None;
             self.filters = [FilterState::default(); 2];
             self.ladders = [Ladder::default(); 2];
             for (i, (osc, second)) in self
@@ -546,6 +562,9 @@ impl WideVoice {
         }
         if self.osc2_released.is_none() {
             self.osc2_released = Some((0, self.osc2_level));
+        }
+        if self.table_released.is_none() {
+            self.table_released = Some((0, self.table_level));
         }
     }
     pub fn sample(
@@ -638,9 +657,38 @@ impl WideVoice {
                 .map(|w| w / 100.0);
             (o.waveform, level, ratio, o.sync, width)
         });
+        // The morph table's position: the set or controlled base, plus the
+        // envelope and LFO, within the frames.
+        let table = plan.morph.as_ref().map(|m| {
+            let t = &m.settings;
+            let mut points = get(ControlParameter::TablePosition).unwrap_or(t.position as f64);
+            if t.envelope_amount != 0 {
+                self.table_level = if let Some((age, from)) = &mut self.table_released {
+                    let release = frames(t.envelope.release_ms, plan.rate);
+                    let level = if release == 0 {
+                        0.0
+                    } else {
+                        *from * (1.0 - (*age as f64 / release as f64).min(1.0))
+                    };
+                    *age += 1;
+                    level
+                } else {
+                    envelope(t.envelope, self.age, plan.rate)
+                };
+                points += t.envelope_amount as f64 * self.table_level;
+            }
+            points += lfo(t.lfo, ControlParameter::TableLfoDepth);
+            (m, (points / 100.0).clamp(0.0, 1.0))
+        });
         let mut out = [0.0; 2];
         for i in 0..s.unison as usize {
-            let mut sample = next(&mut self.oscillators[i], wave, hz * plan.ratios[i]);
+            let layer = hz * plan.ratios[i];
+            let mut sample = if let Some((m, position)) = table {
+                let phase = self.oscillators[i].advance(layer, plan.rate);
+                m.sample(position, phase, layer, plan.rate as f64)
+            } else {
+                next(&mut self.oscillators[i], wave, layer)
+            };
             if let Some((wave, level, ratio, sync, width)) = second {
                 let hz = hz * plan.ratios[i] * ratio;
                 sample += if sync {
@@ -877,6 +925,7 @@ mod tests {
             },
             1000,
             120,
+            None,
         );
         let mut voice = WideVoice::new();
         voice.trigger(&plan, 0.0, false, false);
@@ -932,6 +981,7 @@ mod tests {
                     },
                     rate,
                     999,
+                    None,
                 );
                 let mut voice = WideVoice::new();
                 voice.trigger(&plan, -6900.0, false, false);

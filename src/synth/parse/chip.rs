@@ -221,7 +221,7 @@ fn integer(value: &str, pos: Pos) -> Parsed<u32> {
         .parse::<u32>()
         .map_err(|_| pos.syntax("Expected an unsigned integer"))
 }
-fn hex(value: &str, pairs: bool, maximum: usize, pos: Pos) -> Parsed<Vec<u8>> {
+pub(super) fn hex(value: &str, pairs: bool, maximum: usize, pos: Pos) -> Parsed<Vec<u8>> {
     let width = if pairs { 2 } else { 1 };
     if value.len() > maximum * width {
         return Err(pos.error(ErrorCode::LimitExceeded, "Chip data exceeds its size limit"));

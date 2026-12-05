@@ -243,6 +243,10 @@ pub struct DutySweep {
 pub struct Instrument {
     /// Optional polyphonic unison/filter/LFO path. `None` retains legacy samples.
     pub synthwave: Option<super::Synthwave>,
+    /// A morphing wavetable in place of the synthwave voice's first oscillator
+    /// (#133). Needs `synthwave` and the default `waveform`; `None` keeps the
+    /// waveform.
+    pub morph: Option<super::MorphTable>,
     /// Opt-in tracker sources, macros and quantization; `None` keeps legacy samples.
     pub chip: Option<super::ChipInstrument>,
     /// A finite synthesized one-shot instead of a melodic oscillator/ADSR.
@@ -278,6 +282,7 @@ impl Instrument {
     pub fn new(waveform: Waveform) -> Self {
         Self {
             synthwave: None,
+            morph: None,
             chip: None,
             drum: None,
             fm: None,
@@ -352,6 +357,17 @@ impl Instrument {
                 ));
             }
         }
+        if let Some(morph) = &self.morph {
+            morph.validate()?;
+            if self.synthwave.is_none()
+                || self.chip.is_some()
+                || self.waveform != Waveform::default()
+            {
+                return Err(Error::invalid(
+                    "A morph table needs synthwave, no chip source and the default waveform",
+                ));
+            }
+        }
         if let Some(wide) = self.synthwave {
             wide.validate()?;
             // A wavetable source may take a voice pool, opting in to per-note voices;
@@ -374,8 +390,15 @@ impl Instrument {
                     "Synthwave requires a melodic waveform without chip/drum sources",
                 ));
             }
+            // A morph table replaces the first oscillator, so only a pulse
+            // second oscillator can take a width.
+            let first = if self.morph.is_some() {
+                Waveform::Sawtooth
+            } else {
+                self.waveform
+            };
             if (wide.pulse_width.is_some() || wide.pulse_width_lfo.is_some())
-                && !wide.has_pulse(self.waveform)
+                && !wide.has_pulse(first)
             {
                 return Err(Error::invalid(
                     "Pulse width needs a pulse oscillator: wave=pulse or a pulse osc2",

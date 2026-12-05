@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 /// Maximum retained controls/results in one source's replayable plan.
 pub const MAX_SYNTH_CONTROLS: usize = 65536;
-pub(super) const PARAMETERS: usize = 24;
+pub(super) const PARAMETERS: usize = 26;
 
 /// Supported continuous quantities. Structural instrument edits are not controls.
 /// `FromStr` accepts the documented kebab-case names; unsupported names return
@@ -63,6 +63,13 @@ pub enum ControlParameter {
     /// Synthwave second-oscillator LFO depth, 0..=2400 cents; a configured LFO
     /// is required.
     Osc2LfoDepth,
+    /// Synthwave morph-table position, 0..=100 percent through the frames,
+    /// replacing the base position before its envelope and LFO (#133); a
+    /// table is required.
+    TablePosition,
+    /// Synthwave morph-table LFO depth, 0..=100 points; a configured LFO is
+    /// required.
+    TableLfoDepth,
 }
 impl ControlParameter {
     /// The level control of FM operator 1..=6.
@@ -99,6 +106,7 @@ impl ControlParameter {
             Self::Osc2Level | Self::SubLevel => (0.0, 100.0),
             Self::Osc2PitchCents => (-4800.0, 4800.0),
             Self::Osc2LfoDepth => (0.0, 2400.0),
+            Self::TablePosition | Self::TableLfoDepth => (0.0, 100.0),
             _ => (0.0, 99.0),
         };
         if !value.is_finite() || !(min..=max).contains(&value) {
@@ -137,6 +145,8 @@ impl FromStr for ControlParameter {
             "sub-level" => Self::SubLevel,
             "osc2-pitch-cents" => Self::Osc2PitchCents,
             "osc2-lfo-depth" => Self::Osc2LfoDepth,
+            "table-position" => Self::TablePosition,
+            "table-lfo-depth" => Self::TableLfoDepth,
             _ => return Err(Error::invalid("Unsupported synth control parameter")),
         })
     }
