@@ -4,6 +4,14 @@
 
 ### Changed
 
+- A note-off with an ADSR release of 0 now cuts the voice to silence (#188).
+  Before, the voice kept the level it had reached, so a later note on it with an
+  attack started from that level and skipped its attack (`adsr=100,0,100,0` with
+  `c4 r4 c4`). Now a voice that sits idle for a frame attacks from silence, as
+  multi-stage envelopes already did. Renders that reuse such a voice after a gap
+  change; notes without a gap, and a note restarting at a loop point, are
+  unaffected.
+
 - `synth::FilterMode` has a new variant, `Ladder`; `synth::VoiceFilter` a new
   field, `drive`; `synth::SecondOscillator` four new fields, `sync`, `envelope`,
   `envelope_cents` and `lfo`; and `synth::ControlParameter` two new variants,

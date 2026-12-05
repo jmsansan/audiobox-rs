@@ -396,7 +396,9 @@ impl Voice {
             return;
         }
         // Stages start from silence on an idle voice, whatever an instant release
-        // left in its level. The ADSR keeps that level, which legacy renders pin.
+        // left in its level. An ADSR voice keeps the level through a restart on
+        // the release's own frame (a loop point), and loses it once it has sat
+        // idle for a frame (see `sample`, #188).
         let stages = plans[event.instrument].stage_count > 0;
         if stages && !active {
             self.level = 0.0;
@@ -522,6 +524,8 @@ impl Voice {
             return express(self.drum.sample(drum) * event.amplitude * plan.volume);
         }
         if self.stage == Stage::Idle {
+            // A frame of silence: whatever plays next attacks from it (#188).
+            self.level = 0.0;
             return 0.0;
         }
         let level = self.envelope(plan);
@@ -653,6 +657,7 @@ impl Voice {
                 });
         };
         if self.stage == Stage::Idle {
+            self.level = 0.0;
             return [0.0; 2];
         }
         let gain = self.envelope(plan) * event.amplitude * plan.volume;

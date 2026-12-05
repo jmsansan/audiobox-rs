@@ -144,6 +144,15 @@ fn a_note_after_an_instant_release_starts_from_silence() {
     close(&s, 999, 1.0);
     close(&s, 2000, 0.0);
     close(&s, 2050, 0.5);
+    // And an ADSR note after an ADSR note's instant release (#188).
+    let s = levels("tempo 60\ninstrument x wave=pulse adsr=100,0,100,0\nchannel a=@x c4 r4 c4");
+    close(&s, 999, 1.0);
+    assert!(s[1000..2000].iter().all(|&v| v == 0.0));
+    close(&s, 2000, 0.0);
+    close(&s, 2050, 0.5);
+    // Notes without a gap continue from the level they reach.
+    let s = levels("tempo 60\ninstrument x wave=pulse adsr=100,0,100,0\nchannel a=@x c8 c8");
+    close(&s, 500, 1.0);
 }
 
 #[test]
