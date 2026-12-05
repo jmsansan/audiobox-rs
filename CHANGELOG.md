@@ -4,6 +4,14 @@
 
 ### Changed
 
+- An ADSR voice silenced by a release of 0 now forgets its level once it has
+  rendered an idle frame (#188). Before, it kept the level it had reached, so a
+  later note on it attacked from that level and skipped its attack
+  (`adsr=100,0,100,0` with `c4 r4 c4`); now it attacks from silence, as
+  multi-stage envelopes already did. A note starting on the release's own frame
+  (no gap, or a restart at a loop point that follows the release directly) still
+  continues from the level. No pinned render changes.
+
 - `synth::FilterMode` has a new variant, `Ladder`; `synth::VoiceFilter` a new
   field, `drive`; `synth::SecondOscillator` four new fields, `sync`, `envelope`,
   `envelope_cents` and `lfo`; and `synth::ControlParameter` two new variants,
