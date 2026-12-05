@@ -121,11 +121,11 @@ seconds of rendering per second of audio:
 
 | Fixture | Patch | Cost |
 | --- | --- | --- |
-| `sync-sweep` | mono synced saw, pitch envelope | 0.011 |
-| `sync-lfo` | 4 voices × 2 unison synced pulse, LFO | 0.068 |
+| `sync-sweep` | mono synced saw, pitch envelope | 0.009 |
+| `sync-lfo` | 4 voices × 2 unison synced pulse, LFO | 0.079 |
 | `ladder-bass` | mono 2-unison saw, ladder with drive | 0.027 |
 | `lowpass-bass` | the same through `lowpass` | 0.012 |
-| `ladder-scream` | mono saw, self-oscillating ladder | 0.024 |
+| `ladder-scream` | mono saw, self-oscillating ladder | 0.023 |
 
 `ladder-bass` peaks lower than `lowpass-bass` (0.12 against 0.46). The
 two-pole filter's resonant peak passes in full, while the ladder's saturation
