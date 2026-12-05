@@ -118,6 +118,14 @@ struct Level {
     data: Vec<f32>,
 }
 
+/// The mip levels read for one pitch, and the crossfade between them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Band {
+    lower: usize,
+    upper: usize,
+    fade: f64,
+}
+
 /// A prepared [`MorphTable`].
 #[derive(Clone, Debug)]
 pub(super) struct MorphPlan {
@@ -147,6 +155,11 @@ impl MorphPlan {
     /// below Nyquist, crossfaded across each octave so a gliding pitch changes
     /// brightness smoothly.
     pub fn sample(&self, position: f64, phase: f64, hz: f64, rate: f64) -> f64 {
+        self.sample_band(self.band(hz, rate), position, phase)
+    }
+    /// The levels and crossfade that [`MorphPlan::sample`] reads for `hz`, to
+    /// read several phases at one pitch.
+    pub fn band(&self, hz: f64, rate: f64) -> Band {
         let top = self.levels.len() - 1;
         let allowed = if hz > 0.0 {
             0.5 * rate / hz
@@ -159,15 +172,26 @@ impl MorphPlan {
             f64::INFINITY
         };
         if octave >= (top + 1) as f64 {
-            return self.read(top, position, phase);
+            return Band {
+                lower: top,
+                upper: top,
+                fade: 0.0,
+            };
         }
         let k = octave as usize;
-        let fade = octave - k as f64;
-        let lower = self.read(k.saturating_sub(1), position, phase);
-        if fade == 0.0 {
+        Band {
+            lower: k.saturating_sub(1),
+            upper: k,
+            fade: octave - k as f64,
+        }
+    }
+    /// The table at `position` and `phase` in a band from [`MorphPlan::band`].
+    pub fn sample_band(&self, band: Band, position: f64, phase: f64) -> f64 {
+        let lower = self.read(band.lower, position, phase);
+        if band.fade == 0.0 {
             return lower;
         }
-        lower + (self.read(k, position, phase) - lower) * fade
+        lower + (self.read(band.upper, position, phase) - lower) * band.fade
     }
     fn read(&self, level: usize, position: f64, phase: f64) -> f64 {
         let level = &self.levels[level];

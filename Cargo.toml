@@ -199,3 +199,7 @@ required-features = ["synth"]
 [[example]]
 name = "wavetable_morph"
 required-features = ["synth"]
+
+[[example]]
+name = "string_machine"
+required-features = ["synth"]

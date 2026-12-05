@@ -97,6 +97,7 @@ fn rendering_allocates_and_frees_nothing() {
                     sidechain: Some(effects),
                     ..Gate::default()
                 }),
+                Effect::Ensemble(Ensemble::default()),
             ],
         )
         .unwrap();

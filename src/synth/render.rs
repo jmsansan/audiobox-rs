@@ -183,7 +183,15 @@ impl Plan {
             wide: instrument
                 .synthwave
                 .filter(|_| instrument.chip.is_none())
-                .map(|s| WidePlan::new(s, rate, tempo, instrument.morph.as_ref())),
+                .map(|s| {
+                    WidePlan::new(
+                        s,
+                        rate,
+                        tempo,
+                        instrument.morph.as_ref(),
+                        instrument.strings,
+                    )
+                }),
             voices: match (instrument.synthwave, &instrument.fm, instrument.pluck) {
                 (Some(s), ..) => s.voices as usize,
                 (_, Some(f), _) => f.voices as usize,
