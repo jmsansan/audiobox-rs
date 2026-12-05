@@ -103,6 +103,12 @@ impl StringsPlan {
         delays: &[[f64; 3]; 2],
     ) -> [f64; 2] {
         let rate = rate as f64;
+        // Above Nyquist the 8-foot phase is clamped and cannot divide down to
+        // the right pitch, and a register there would fold: both are silent.
+        let nyquist = 0.5 * rate;
+        if hz >= nyquist {
+            return [0.0; 2];
+        }
         let registers = [
             ((phase + f64::from(u8::from(odd))) * 0.5, hz * 0.5),
             (phase, hz),
@@ -111,7 +117,7 @@ impl StringsPlan {
         let mut dry = 0.0;
         let mut wet = [0.0; 2];
         for (&(phase, hz), &level) in registers.iter().zip(&self.levels) {
-            if level == 0.0 {
+            if level == 0.0 || hz >= nyquist {
                 continue;
             }
             let band = self.table.band(hz, rate);

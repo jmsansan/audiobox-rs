@@ -25,7 +25,8 @@ come from one phase. The 4-foot register runs at twice the 8-foot phase, and
 the 16-foot one at half of it, flipping its half cycle at each 8-foot wrap. So
 the registers stay phase-locked and their shared harmonics add up the same way
 on every note. Levels mix in proportion, scaled down to a total of one when
-they sum higher.
+they sum higher. A register at or above Nyquist is silent rather than folding,
+and a note whose own 8-foot pitch reaches Nyquist is silent altogether.
 
 The rest of the voice works as usual. The filter (`filter=lowpass` and a
 `cutoff`) is the string machine's tone control. `adsr` gives its slow swell and
@@ -41,22 +42,29 @@ low-pass.
 
 ## Ensemble
 
-The built-in ensemble has the design and defaults of the bus effect
+The built-in ensemble has the design, delays and rates of the bus effect
 `Effect::Ensemble` (see `docs/ensemble.md`). It has three taps per channel,
 delayed 8 ms ± 2 ms at 0.6 Hz and ± 0.25 ms at 6 Hz, a third of a cycle apart.
-The right channel runs a sixth of a cycle further on. Without the ensemble the
-voice is mono.
+The right channel runs a sixth of a cycle further on. Its default mix is 70%,
+against the bus effect's 60%. Without the ensemble, a layer is mono: only
+unison `spread` and `pan` place it in the stereo field.
 
 It has no delay line. A tap delayed by d seconds reads each register where its
 phase was d seconds earlier, `phase - hz · d`, from the same band-limited table.
 For a steady pitch, that is exactly a delay line's output, without its buffer
 or its interpolation error. Every voice reads the same clock for the
-modulation, so the voices' ensembles add up to one ensemble on their sum. A test
-checks this: the voice with `ensemble=60` matches the dry voice through the bus
-`Ensemble` with mix 0.6 within 3% RMS. The remaining difference comes from the
-bus delay line's interpolation, and from the filter sitting before the bus
-effect instead of after the taps. Under a glide or vibrato, the earlier phase
-uses the current pitch, a close approximation for the few milliseconds involved.
+modulation, so for sustained notes the voices' ensembles add up to one ensemble
+on their sum. A test checks this on a held note: the voice with `ensemble=60`
+matches the dry voice through the bus `Ensemble` with mix 0.6 within 3% RMS.
+The remaining difference comes from the bus delay line's interpolation, and from
+the filter sitting before the bus effect instead of after the taps.
+
+The equivalence stops at the registers. Only their phases are delayed. The
+envelope, the second oscillator and the sub-oscillator are not, so onsets and
+releases go through the ensemble at once instead of a few milliseconds late,
+and the second oscillator and sub stay dry. Under a glide or vibrato, the
+earlier phase uses the current pitch, a close approximation for the few
+milliseconds involved.
 
 The taps' moving phases decorrelate them, so the wet signal is quieter than the
 dry one: `classic-pad` peaks at about half of `dry-pad`. Raise the instrument's
@@ -83,7 +91,9 @@ cost. On the development machine (Ryzen 7 1700X, 2026-12-05), for stereo at
 
 `tests/string_machine.rs` checks:
 - **Registers:** the 8-foot register's saw harmonics; the 16-foot register an
-  octave down and the 4-foot one up. Phase locking makes the 16-foot second
+  octave down and the 4-foot one up. Sample by sample, the 16-foot register
+  plays the 8-foot one an octave down from the first sample, across every wrap
+  and through a legato glide. Registers at or above Nyquist are silent. Phase locking makes the 16-foot second
   harmonic add in phase to the 8-foot fundamental, at the predicted 1.5 ratio.
   Levels mix in proportion.
 - **Filter:** a low-pass shapes the registers at 12 dB/octave.

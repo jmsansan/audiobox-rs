@@ -14,7 +14,10 @@ fn render(text: &str) -> Audio {
 }
 /// A held A4 (440 Hz) for one second on `instrument` (its key list).
 fn held(instrument: &str) -> String {
-    format!("tempo 60\ninstrument p {instrument} adsr=0,0,100,0\nchannel a=@p o4 a1")
+    held_at(instrument, "o4 a1")
+}
+fn held_at(instrument: &str, notes: &str) -> String {
+    format!("tempo 60\ninstrument p {instrument} adsr=0,0,100,0\nchannel a=@p {notes}")
 }
 fn channel(audio: &Audio, c: usize) -> Vec<f32> {
     audio.channel_data(c).unwrap().to_vec()
@@ -77,6 +80,41 @@ fn registers_sound_their_footages_phase_locked() {
     let half = channel(&render(&held("strings=0,50,0 ensemble=0")), 0);
     assert!((magnitude(&half, 440.0) / fundamental - 0.5).abs() < 0.005);
     let _ = PI;
+}
+
+#[test]
+fn the_divider_holds_its_phase_sample_by_sample() {
+    // The 16-foot register on A4 is the 8-foot one on A3, from the first
+    // sample and across every wrap, also through a legato glide; a divider
+    // starting in the other half cycle would differ by half a period.
+    for (cello, viola) in [("o4 a1", "o3 a1"), ("q8 l2 o4 a b", "q8 l2 o3 a b")] {
+        let render = |keys: &str, notes: &str| {
+            let text = format!(
+                "tempo 60\ninstrument p {keys} voices=1 legato=on glide=80 ensemble=0 adsr=0,0,100,0\nchannel a=@p {notes}"
+            );
+            channel(&render(&text), 0)
+        };
+        let low = render("strings=100,0,0", cello);
+        let high = render("strings=0,100,0", viola);
+        let largest = low
+            .iter()
+            .zip(&high)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(largest < 2e-3, "{cello}: {largest}");
+    }
+}
+
+#[test]
+fn registers_at_nyquist_are_silent() {
+    // At 8 kHz, A7 is 3520 Hz: its 4-foot register would fold from 7040 Hz.
+    let fold = render_at(&held_at("strings=0,0,100 ensemble=0", "o7 a1"), 8_000);
+    assert!(peak(&fold) == 0.0, "{}", peak(&fold));
+    // A8 at 8 kHz is above Nyquist: nothing sounds, not a wrong pitch.
+    let above = render_at(&held_at("strings=100,100,100", "o8 a1"), 8_000);
+    assert!(peak(&above) == 0.0, "{}", peak(&above));
+    // The 8-foot A7 itself still sounds.
+    let viola = render_at(&held_at("strings=0,100,0 ensemble=0", "o7 a1"), 8_000);
+    assert!(peak(&viola) > 0.1);
 }
 
 #[test]
@@ -193,11 +231,16 @@ fn invalid_strings_have_stable_errors() {
         ("strings=0,100,0 table=basic", ErrorCode::InvalidArgument),
         ("strings=0,100,0 pw=30", ErrorCode::InvalidArgument),
         ("strings=0,100,0 duty=50,25", ErrorCode::InvalidArgument),
+        (
+            "strings=0,100,0 osc2=pulse osc2-sync=on lfo-pw=1000,20",
+            ErrorCode::InvalidArgument,
+        ),
         ("strings=0,100,0 wavetable=0F", ErrorCode::InvalidArgument),
     ] {
         let error = Score::parse(&held(keys)).unwrap_err();
         assert_eq!(error.code, code, "{keys}: {error:?}");
     }
+    Score::parse(&held("strings=0,100,0 osc2=pulse lfo-pw=1000,20")).unwrap();
     let lone = Instrument {
         strings: Some(StringMachine::default()),
         ..Default::default()
