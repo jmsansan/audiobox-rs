@@ -68,6 +68,69 @@ impl Chorus {
     }
 }
 
+/// The longest ensemble delay, including its modulation.
+const ENSEMBLE_MAX_SECONDS: f64 = 0.04;
+
+/// A three-phase ensemble (#132), the string-machine chorus: three delay taps
+/// per channel, each modulated by a slow and a fast sine, the taps a third of a
+/// cycle apart on both. The wet signal is their average, so the taps' pitch
+/// wobble largely cancels while their moving phases leave a dense shimmer. The
+/// right channel's taps run a sixth of a cycle further on, between the left's,
+/// for width; a mono bus uses the left's. Linear interpolation, no feedback, no
+/// added dry-path latency. `delay_ms` plus both depths, and minus both, must fit
+/// 1 sample..=40 ms at preparation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ensemble {
+    /// The slow sweep, typically below 1 Hz.
+    pub slow_rate: ModulationRate,
+    /// Its depth in milliseconds.
+    pub slow_depth_ms: f32,
+    /// The fast vibrato, typically about 6 Hz.
+    pub fast_rate: ModulationRate,
+    /// Its depth in milliseconds.
+    pub fast_depth_ms: f32,
+    /// The taps' centre delay.
+    pub delay_ms: f32,
+    /// Linear dry/wet blend, 0..=1.
+    pub mix: f32,
+}
+impl Default for Ensemble {
+    fn default() -> Self {
+        Self {
+            slow_rate: ModulationRate::Hertz(0.6),
+            slow_depth_ms: 2.0,
+            fast_rate: ModulationRate::Hertz(6.0),
+            fast_depth_ms: 0.25,
+            delay_ms: 8.0,
+            mix: 0.6,
+        }
+    }
+}
+impl Ensemble {
+    pub(super) fn values(self, rate: u32) -> Result<[f64; 6]> {
+        let samples = |ms: f32| ms as f64 * rate as f64 / 1000.0;
+        let (delay, slow, fast) = (
+            samples(self.delay_ms),
+            samples(self.slow_depth_ms),
+            samples(self.fast_depth_ms),
+        );
+        let max = ENSEMBLE_MAX_SECONDS * rate as f64;
+        within(slow, 0.0, max)?;
+        within(fast, 0.0, max)?;
+        within(delay - slow - fast, 1.0, max)?;
+        within(delay + slow + fast, 1.0, max)?;
+        within(self.mix as f64, 0.0, 1.0)?;
+        Ok([
+            self.slow_rate.hz()?,
+            self.fast_rate.hz()?,
+            delay,
+            slow,
+            fast,
+            self.mix as f64,
+        ])
+    }
+}
+
 /// One sinusoidally modulated short delay tap per channel, creating a moving comb
 /// response when mixed with dry audio. Delay +/- depth must fit 1 sample..=20 ms.
 /// Default settings need at least 2000 Hz; reduce depth or increase delay below it.
@@ -315,6 +378,12 @@ pub(super) enum Processor {
         held: [f64; 8],
         phase: f64,
     },
+    Ensemble {
+        ring: Vec<f64>,
+        at: usize,
+        slow: f64,
+        fast: f64,
+    },
     Saturation,
     Oversampled(Box<Oversampler>),
 }
@@ -339,6 +408,15 @@ impl Processor {
             8 => Self::Crusher {
                 held: [0.0; 8],
                 phase: 1.0,
+            },
+            18 => Self::Ensemble {
+                ring: vec![
+                    0.0;
+                    ((rate as f64 * ENSEMBLE_MAX_SECONDS).ceil() as usize + 2) * channels
+                ],
+                at: 0,
+                slow: 0.0,
+                fast: 0.0,
             },
             _ if factor > 1 => Self::Oversampled(Box::new(Oversampler::new(factor, channels))),
             _ => Self::Saturation,
@@ -404,6 +482,33 @@ impl Processor {
                     let wet = low + (high - low) * fraction;
                     x[c] = x[c] * (1.0 - p[2]) + wet * p[2];
                 }
+            }
+            Self::Ensemble {
+                ring,
+                at,
+                slow,
+                fast,
+            } => {
+                // Endpoint-valid settings can cross a bound during ramps.
+                let max = rate as f64 * ENSEMBLE_MAX_SECONDS;
+                for c in 0..channels {
+                    let offset = c as f64 / 6.0;
+                    let mut wet = 0.0;
+                    for tap in 0..3 {
+                        let turn = offset + tap as f64 / 3.0;
+                        let delay = (p[2]
+                            + p[3] * sin_turns(*slow + turn)
+                            + p[4] * sin_turns(*fast + turn))
+                        .clamp(1.0, max);
+                        wet += read(ring, *at, delay, c, channels);
+                    }
+                    let wet = wet / 3.0;
+                    ring[*at * channels + c] = x[c];
+                    x[c] = x[c] * (1.0 - p[5]) + wet * p[5];
+                }
+                *at = (*at + 1) % (ring.len() / channels);
+                advance(slow, p[0] / rate as f64);
+                advance(fast, p[1] / rate as f64);
             }
             Self::Saturation => {
                 let drive = db_to_gain(p[0]);

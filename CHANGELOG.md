@@ -45,6 +45,12 @@
 
 ### Added
 
+- An ensemble effect (#132): `mixer::effects::Effect::Ensemble`, the three-phase
+  string-machine chorus. Three taps per channel a third of a cycle apart, each
+  modulated by a slow sweep and a fast vibrato, average so their pitch wobble
+  cancels into a shimmer; the right channel runs a sixth of a cycle on for
+  width. `docs/ensemble.md` documents the design and tests.
+
 - Morphing wavetables (#133): `table=basic|pulse|HEX/...` replaces a synthwave
   voice's first oscillator with up to 64 single-cycle frames, scanned by a
   position (`table-pos`) with its own envelope (`table-env`, `table-adsr`), LFO

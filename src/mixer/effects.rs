@@ -5,7 +5,8 @@
 //! Structural edits are immediate and reset the new chain's state; fade the bus
 //! around them when needed. Parameter ramps preserve filter/delay/reverb history.
 //! A delay-time ramp moves the read head and intentionally changes pitch.
-//! Chorus, flanger and phaser share retained-phase [`ModulationRate`] automation.
+//! Chorus, flanger, phaser and [`Ensemble`] share retained-phase
+//! [`ModulationRate`] automation.
 //! [`Bitcrusher`] deliberately quantizes and holds samples; [`Saturation`] applies
 //! a cubic soft curve. Neither suppresses aliasing by default; saturation can
 //! oversample 2x or 4x, with a fixed latency. [`ResonantFilter`] sections take
@@ -50,7 +51,8 @@ mod filter;
 mod gate;
 mod multiband;
 pub use colour::{
-    Bitcrusher, Chorus, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY, Saturation,
+    Bitcrusher, Chorus, Ensemble, Flanger, ModulationRate, Phaser, SATURATION_OVERSAMPLE_LATENCY,
+    Saturation,
 };
 pub use convolution::{
     CONVOLUTION_BLOCK, Convolution, ImpulseId, MAX_IMPULSE_SECONDS, MAX_IMPULSES,
@@ -252,6 +254,8 @@ pub enum Effect {
     /// Zero-latency convolution with an impulse response prepared by
     /// [`MixerHandle::add_impulse`].
     Convolution(Convolution),
+    /// Three-phase string-machine ensemble with slow and fast modulation.
+    Ensemble(Ensemble),
 }
 
 #[derive(Clone, Copy)]
@@ -381,6 +385,10 @@ impl Effect {
                 s.kind = 16;
                 within(width as f64, 0.0, 4.0)?;
                 s.values[0] = width as f64;
+            }
+            Self::Ensemble(e) => {
+                s.kind = 18;
+                s.values = widen(e.values(rate)?);
             }
             Self::Convolution(c) => {
                 s.kind = 17;
