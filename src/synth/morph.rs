@@ -456,6 +456,31 @@ mod tests {
     }
 
     #[test]
+    fn custom_frames_keep_sign_drop_dc_and_scale_nyquist() {
+        // A sine sampled at 8 points plus an offset of 32: the table is the
+        // sine alone, rising through the first quarter.
+        let frame: Vec<u8> = (0..8)
+            .map(|i| (160.0 + 90.0 * sin_turns(i as f64 / 8.0)).round() as u8)
+            .collect();
+        let plan = MorphPlan::new(&MorphTable::new(TableFrames::Custom(vec![frame])));
+        let mean: f64 = (0..64)
+            .map(|i| plan.sample(0.0, i as f64 / 64.0, 50.0, 48000.0))
+            .sum::<f64>()
+            / 64.0;
+        assert!(mean.abs() < 1e-6, "{mean}");
+        let quarter = plan.sample(0.0, 0.25, 50.0, 48000.0);
+        assert!((quarter - 90.0 / 128.0).abs() < 1e-3, "{quarter}");
+        // Alternating samples are the Nyquist harmonic alone, at full scale.
+        let nyquist = MorphPlan::new(&MorphTable::new(TableFrames::Custom(vec![vec![
+            228, 28, 228, 28,
+        ]])));
+        let want = 100.0 / 128.0;
+        assert!((harmonic(&nyquist, 0.0, 50.0, 2) - want).abs() < 1e-3);
+        assert!(harmonic(&nyquist, 0.0, 50.0, 1) < 1e-6);
+        assert!((nyquist.sample(0.0, 0.0, 50.0, 48000.0) - want).abs() < 1e-3);
+    }
+
+    #[test]
     fn invalid_tables_are_refused() {
         for frames in [
             vec![],

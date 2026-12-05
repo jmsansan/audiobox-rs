@@ -149,6 +149,29 @@ fn hash_samples(s: &[f32]) -> u64 {
 }
 
 #[test]
+fn the_envelope_releases_with_the_note() {
+    // Held at the square, then released: the position falls to the sine over
+    // the table release while the amplitude release keeps the note sounding.
+    let text = "tempo 120
+instrument p table=basic table-env=100 table-adsr=0,0,100,500 adsr=0,0,100,2000
+channel a=@p o4 a2 r2 r1";
+    let s = left(&render(text));
+    let third = |at: usize| {
+        magnitude_in(&s, 1320.0, RATE, at, 2400) / magnitude_in(&s, 440.0, RATE, at, 2400)
+    };
+    let (held, released) = (third(12_000), third(48_000 + 30_000));
+    assert!(held > 0.3 && released < 0.01, "{held} {released}");
+    // A legato note keeps the envelope where it is instead of restarting it.
+    let legato = "tempo 120
+instrument p table=basic voices=1 legato=on glide=1 table-env=100 table-adsr=0,500,0,0 adsr=0,0,100,0
+channel a=@p q8 o4 a2 b2";
+    let s = left(&render(legato));
+    let late =
+        magnitude_in(&s, 1481.7, RATE, 50_400, 4800) / magnitude_in(&s, 493.9, RATE, 50_400, 4800);
+    assert!(late < 0.01, "{late}");
+}
+
+#[test]
 fn high_notes_do_not_alias() {
     // A narrow pulse holds harmonics to the top; at A7 and three rates, the
     // energy away from the note's harmonics is the interpolation's images
@@ -351,12 +374,19 @@ fn invalid_tables_have_stable_errors() {
         ("table=basic wave=saw", ErrorCode::InvalidArgument),
         ("table=basic pw=30", ErrorCode::InvalidArgument),
         ("table=basic wavetable=0F", ErrorCode::InvalidArgument),
+        ("table=basic duty=50,25", ErrorCode::InvalidArgument),
+        (
+            "table=basic osc2=pulse osc2-sync=on lfo-pw=1000,20",
+            ErrorCode::InvalidArgument,
+        ),
     ] {
         let error = Score::parse(&held(keys)).unwrap_err();
         assert_eq!(error.code, code, "{keys}: {error:?}");
     }
     // A pulse second oscillator takes the width.
     Score::parse(&held("table=basic pw=30 osc2=pulse")).unwrap();
+    Score::parse(&held("table=basic osc2=pulse lfo-pw=1000,20")).unwrap();
+    Score::parse(&held("table=basic pw=30 osc2=pulse osc2-sync=on")).unwrap();
     // Typed: a table needs synthwave.
     let lone = Instrument {
         morph: Some(MorphTable::default()),

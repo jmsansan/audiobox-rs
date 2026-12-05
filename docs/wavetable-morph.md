@@ -27,8 +27,9 @@ held within 0..=100. Between two frames, both sound, crossfaded linearly.
 
 The frame sets:
 - **`basic`:** four frames, sine, triangle, saw and square, at positions 0, 33⅓,
-  66⅔ and 100. All are in sine phase and rise through their first quarter, so
-  neighbouring frames reinforce as they crossfade instead of cancelling.
+  66⅔ and 100. All are in sine phase: each rises from zero at the start of the
+  cycle (the saw jumps up there and then falls), so neighbouring frames
+  reinforce as they crossfade instead of cancelling.
 - **`pulse`:** sixteen frames of a pulse narrowing from 50% to 5% width: from
   hollow, odd harmonics only, to thin and buzzy.
 - **Custom:** 1..=64 frames separated by `/`, each two hex digits per sample
@@ -41,7 +42,8 @@ A table needs synthwave and the instrument's default waveform (it replaces
 sub-oscillator, the filter and every synthwave LFO work as before. The table is
 a hard-sync master: `osc2-sync=on` restarts the second oscillator at each cycle
 of the table. `pw` and `lfo-pw` then need a pulse second oscillator, since the
-table has no width.
+table has no width; `lfo-pw` needs it unsynced, as a synced pulse takes only
+the set width. A duty sweep is refused.
 
 The typed equivalent is `Instrument::morph`, a `MorphTable` with `frames`
 (`TableFrames`), `position`, `envelope`, `envelope_amount` and `lfo`.
@@ -68,12 +70,16 @@ A note at `hz` reads the levels whose harmonics stay below Nyquist. Where
 2^k ≤ (rate / 2) / hz < 2^(k+1), it crossfades level k-1 into level k as the
 pitch falls through that octave. So no harmonic above Nyquist is ever read, and
 a glide or vibrato changes the brightness smoothly instead of switching it.
-Within a table, phase and frames are interpolated linearly. The
-interpolation's images are the only aliasing left. With at least 16 samples per
-period of the top harmonic, they stay below -50 dB of the signal; the tests
-require that from A4 to A7 at 8, 48 and 96 kHz. The price is that the top
-octave below Nyquist is partly empty: a note keeps between half and all of the
-harmonics that would fit.
+Within a table, phase and frames are interpolated linearly. For a steady
+position and pitch, the interpolation's images are the only aliasing left. With
+at least 16 samples per period of the top harmonic, the first image of a
+full-scale top harmonic is about -47 dB; real spectra fall with frequency, so
+in practice it is far lower. The tests require under 1e-5 (-50 dB) of a narrow
+pulse's energy away from its harmonics, from A4 to A7 at 8, 48 and 96 kHz. A
+moving position or pitch adds modulation sidebands, which can fold like any
+modulated oscillator's; slow sweeps keep them small. The price of the octave
+tables is that the top octave below Nyquist is partly empty: a note keeps
+between half and all of the harmonics that would fit.
 
 The built-in sets are prepared once per process and shared. A custom table is
 prepared with its instrument, in about a millisecond on the development
@@ -87,7 +93,8 @@ interpolations, two levels of two frames each. Nothing is allocated while
 rendering.
 
 `examples/wavetable_morph.rs` renders the listening fixtures and reports their
-cost. On the development machine (Ryzen 7 1700X, 2026-12-05), for stereo at
+cost (`prepare_ms` times a short render that includes preparing the table).
+On the development machine (Ryzen 7 1700X, 2026-12-05), for stereo at
 48 kHz, in seconds of rendering per second of audio:
 
 | Fixture | Patch | Cost |
@@ -105,7 +112,8 @@ cost. On the development machine (Ryzen 7 1700X, 2026-12-05), for stereo at
   frames and their crossfade.
 - **Sweeps:** the envelope moves the timbre from the square to the sine; no
   sweep or fast LFO steps further between samples than the static square; a
-  negative amount sweeps down.
+  negative amount sweeps down; the envelope releases with the note and a legato
+  note does not restart it.
 - **Aliasing:** a 5% pulse from A4 to A7 at 8, 48 and 96 kHz has under 1e-5 of
   its energy away from the note's harmonics (a mutation reading the top level
   at every pitch fails this at 0.23).
@@ -116,5 +124,6 @@ cost. On the development machine (Ryzen 7 1700X, 2026-12-05), for stereo at
   bounded; every new key has a stable error; a full patch has a pinned hash.
 
 The unit tests in `src/synth/morph.rs` check the designed spectra, that high
-notes drop exactly the harmonics above Nyquist, the continuity of level and
+notes drop exactly the harmonics above Nyquist, a custom frame's sign, DC
+removal and Nyquist scaling, the continuity of level and
 frame crossfades, and refused tables.

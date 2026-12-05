@@ -362,9 +362,10 @@ impl Instrument {
             if self.synthwave.is_none()
                 || self.chip.is_some()
                 || self.waveform != Waveform::default()
+                || self.duty_sweep.is_some()
             {
                 return Err(Error::invalid(
-                    "A morph table needs synthwave, no chip source and the default waveform",
+                    "A morph table needs synthwave, no chip source, the default waveform and no duty sweep",
                 ));
             }
         }
@@ -402,6 +403,16 @@ impl Instrument {
             {
                 return Err(Error::invalid(
                     "Pulse width needs a pulse oscillator: wave=pulse or a pulse osc2",
+                ));
+            }
+            // A synced pulse takes the set width only, so with a table the
+            // width LFO needs a free-running pulse osc2.
+            if self.morph.is_some()
+                && wide.pulse_width_lfo.is_some()
+                && wide.osc2.is_some_and(|o| o.sync)
+            {
+                return Err(Error::invalid(
+                    "With a morph table, lfo-pw needs a pulse osc2 without sync",
                 ));
             }
         }

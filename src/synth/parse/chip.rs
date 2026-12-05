@@ -224,7 +224,7 @@ fn integer(value: &str, pos: Pos) -> Parsed<u32> {
 pub(super) fn hex(value: &str, pairs: bool, maximum: usize, pos: Pos) -> Parsed<Vec<u8>> {
     let width = if pairs { 2 } else { 1 };
     if value.len() > maximum * width {
-        return Err(pos.error(ErrorCode::LimitExceeded, "Chip data exceeds its size limit"));
+        return Err(pos.error(ErrorCode::LimitExceeded, "Hex data exceeds its size limit"));
     }
     if value.is_empty() || value.len() % width != 0 {
         return Err(pos.syntax("Expected complete hexadecimal values"));
@@ -235,7 +235,7 @@ pub(super) fn hex(value: &str, pairs: bool, maximum: usize, pos: Pos) -> Parsed<
             b'0'..=b'9' => Ok(b - b'0'),
             b'a'..=b'f' => Ok(b - b'a' + 10),
             b'A'..=b'F' => Ok(b - b'A' + 10),
-            _ => Err(pos.syntax("Chip data must be ASCII hexadecimal")),
+            _ => Err(pos.syntax("Hex data must be ASCII hexadecimal")),
         })
         .collect::<Parsed<Vec<_>>>()?;
     Ok(if pairs {
