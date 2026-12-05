@@ -284,6 +284,10 @@
 //! `table-lfo-depth` controls. Reads are band-limited per octave, crossfaded so
 //! glides change brightness smoothly; see [`MorphTable`] and
 //! `docs/wavetable-morph.md`.
+//! String machine (#132): `strings=CELLO,VIOLA,VIOLIN` (each 0..=100) replaces
+//! the first oscillator with phase-locked 16-, 8- and 4-foot saw registers, and
+//! `ensemble` (0..=100) sets the wet mix of a built-in three-phase ensemble; see
+//! [`StringMachine`], `Instrument::strings` and `docs/string-machine.md`.
 //! Chip/drum sources cannot combine with synthwave, except that a wavetable takes
 //! `voices` alone (see per-note wavetable voices above). Each note normalizes its unison
 //! oscillators by count and uses fixed initial phases and linear stereo panning.
@@ -493,7 +497,9 @@ pub use fm::{
     write_dx7_voice,
 };
 mod morph;
+mod strings;
 pub use morph::{MAX_FRAME_SAMPLES, MAX_TABLE_FRAMES, MorphTable, TableFrames};
+pub use strings::StringMachine;
 mod parse;
 mod pluck;
 pub use pluck::Pluck;

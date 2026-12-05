@@ -2,7 +2,8 @@
 use super::controls::{ControlParameter, Values};
 use super::morph::MorphPlan;
 use super::prepared::BeatClock;
-use super::{Envelope, MorphTable, Oscillator, Waveform};
+use super::strings::StringsPlan;
+use super::{Envelope, MorphTable, Oscillator, StringMachine, Waveform};
 use crate::math::{cos_turns, exp2, sin_turns};
 use crate::{Error, Result};
 
@@ -357,9 +358,17 @@ pub(super) struct WidePlan {
     sub_ratio: f64,
     /// The prepared morph table replacing the first oscillator.
     morph: Option<MorphPlan>,
+    /// The prepared string machine replacing the first oscillator.
+    strings: Option<StringsPlan>,
 }
 impl WidePlan {
-    pub fn new(settings: Synthwave, rate: u32, tempo: u16, morph: Option<&MorphTable>) -> Self {
+    pub fn new(
+        settings: Synthwave,
+        rate: u32,
+        tempo: u16,
+        morph: Option<&MorphTable>,
+        strings: Option<StringMachine>,
+    ) -> Self {
         let mut ratios = [1.0; 8];
         let mut pans = [0.0; 8];
         for i in 0..settings.unison as usize {
@@ -385,6 +394,7 @@ impl WidePlan {
                 .sub
                 .map_or(1.0, |s| if s.octaves == 1 { 0.5 } else { 0.25 }),
             morph: morph.map(MorphPlan::new),
+            strings: strings.map(StringsPlan::new),
         }
     }
     /// The morph table's settings, if the voice has one.
@@ -487,6 +497,8 @@ pub(super) struct WideVoice {
     /// release.
     table_level: f64,
     table_released: Option<(u64, f64)>,
+    /// Whether each layer's string-machine 8-foot phase is in an odd cycle.
+    odd: [bool; 8],
     pub pitch: f64,
     from: f64,
     target: f64,
@@ -511,6 +523,7 @@ impl WideVoice {
             osc2_released: None,
             table_level: 0.0,
             table_released: None,
+            odd: [false; 8],
             pitch: 0.0,
             from: 0.0,
             target: 0.0,
@@ -536,6 +549,7 @@ impl WideVoice {
             self.osc2_released = None;
             self.table_level = 0.0;
             self.table_released = None;
+            self.odd = [false; 8];
             self.filters = [FilterState::default(); 2];
             self.ladders = [Ladder::default(); 2];
             for (i, (osc, second)) in self
@@ -680,28 +694,43 @@ impl WideVoice {
             points += lfo(t.lfo, ControlParameter::TableLfoDepth);
             (m, (points / 100.0).clamp(0.0, 1.0))
         });
+        // The string machine's ensemble taps, shared by every layer.
+        let delays = plan
+            .strings
+            .as_ref()
+            .map(|st| (st, st.delays(clock, plan.rate)));
         let mut out = [0.0; 2];
         for i in 0..s.unison as usize {
             let layer = hz * plan.ratios[i];
-            let mut sample = if let Some((m, position)) = table {
+            let mut pair = if let Some((m, position)) = table {
                 let phase = self.oscillators[i].advance(layer, plan.rate);
-                m.sample(position, phase, layer, plan.rate as f64)
+                [m.sample(position, phase, layer, plan.rate as f64); 2]
+            } else if let Some((st, delays)) = &delays {
+                let phase = self.oscillators[i].advance(layer, plan.rate);
+                let pair = st.sample(phase, self.odd[i], layer, plan.rate, delays);
+                // The 16-foot divider flips at each wrap of the 8-foot phase.
+                if self.oscillators[i].wrap().is_some() {
+                    self.odd[i] = !self.odd[i];
+                }
+                pair
             } else {
-                next(&mut self.oscillators[i], wave, layer)
+                [next(&mut self.oscillators[i], wave, layer); 2]
             };
             if let Some((wave, level, ratio, sync, width)) = second {
                 let hz = hz * plan.ratios[i] * ratio;
-                sample += if sync {
+                let sample = if sync {
                     let reset = self.oscillators[i].wrap();
                     self.second[i].next_synced(wave, width, hz, plan.rate, reset)
                 } else {
                     next(&mut self.second[i], wave, hz)
                 } * level;
+                for value in &mut pair {
+                    *value += sample;
+                }
             }
-            let sample = sample / s.unison as f64;
             let pan = plan.pans[i];
-            out[0] += sample * (1.0 - pan.max(0.0));
-            out[1] += sample * (1.0 + pan.min(0.0));
+            out[0] += pair[0] / s.unison as f64 * (1.0 - pan.max(0.0));
+            out[1] += pair[1] / s.unison as f64 * (1.0 + pan.min(0.0));
         }
         if let Some(sub) = s.sub {
             let level = get(ControlParameter::SubLevel).unwrap_or(sub.level as f64) / 100.0;
@@ -926,6 +955,7 @@ mod tests {
             1000,
             120,
             None,
+            None,
         );
         let mut voice = WideVoice::new();
         voice.trigger(&plan, 0.0, false, false);
@@ -981,6 +1011,7 @@ mod tests {
                     },
                     rate,
                     999,
+                    None,
                     None,
                 );
                 let mut voice = WideVoice::new();

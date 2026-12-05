@@ -1,7 +1,8 @@
 use super::{Parsed, Pos};
 use crate::synth::{
     Duty, Envelope, FilterMode, Instrument, Lfo, LfoRate, MAX_FRAME_SAMPLES, MAX_TABLE_FRAMES,
-    MorphTable, SecondOscillator, SubOscillator, Synthwave, TableFrames, VoiceFilter, Waveform,
+    MorphTable, SecondOscillator, StringMachine, SubOscillator, Synthwave, TableFrames,
+    VoiceFilter, Waveform,
 };
 use std::collections::BTreeSet;
 
@@ -37,6 +38,8 @@ pub(super) fn is_key(key: &str) -> bool {
             | "table-pos"
             | "table-env"
             | "table-adsr"
+            | "strings"
+            | "ensemble"
     ) || key.starts_with("lfo-")
 }
 fn number(s: &str, pos: Pos) -> Parsed<i64> {
@@ -102,6 +105,8 @@ pub(super) fn apply(
     let (mut sub_octaves, mut sub_option) = (None, None);
     let mut table = MorphTable::default();
     let (mut table_frames, mut table_option) = (None, None);
+    let mut strings = None;
+    let mut ensemble = None;
     let mut seen = BTreeSet::new();
     for (key, value, pos) in options {
         if !seen.insert(key.clone()) {
@@ -262,6 +267,19 @@ pub(super) fn apply(
                 table.lfo = Some(lfo(&value, pos, 100)?);
                 table_option = Some(pos);
             }
+            "strings" => {
+                let parts: Vec<_> = value.split(',').collect();
+                let [cello, viola, violin] = parts.as_slice() else {
+                    return Err(pos.syntax("strings needs cello,viola,violin levels"));
+                };
+                strings = Some(StringMachine {
+                    cello: bounded(cello, 0, 100, pos)? as u8,
+                    viola: bounded(viola, 0, 100, pos)? as u8,
+                    violin: bounded(violin, 0, 100, pos)? as u8,
+                    ..Default::default()
+                });
+            }
+            "ensemble" => ensemble = Some((range(0, 100)? as u8, pos)),
             "sub" => sub_octaves = Some(range(1, 2)? as u8),
             "sub-level" => {
                 sub.level = range(0, 100)? as u8;
@@ -288,6 +306,12 @@ pub(super) fn apply(
     } else if let Some(pos) = sub_option {
         return Err(pos.invalid("sub-level needs sub=OCTAVES"));
     }
+    match (strings.as_mut(), ensemble) {
+        (Some(s), Some((mix, _))) => s.ensemble = mix,
+        (None, Some((_, pos))) => return Err(pos.invalid("ensemble needs strings=LEVELS")),
+        _ => {}
+    }
+    instrument.strings = strings;
     if let Some(frames) = table_frames {
         table.frames = frames;
         instrument.morph = Some(table);

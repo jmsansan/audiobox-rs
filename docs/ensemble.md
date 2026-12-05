@@ -26,7 +26,10 @@ so the taps are a third of a cycle apart on both modulators, and the wet signal
 is their average. A single modulated tap wobbles in pitch. Three taps a third of
 a cycle apart cancel each other's first and second sidebands: for a sine at f,
 with a modulation of rate r and depth D, only the carrier, at J0(2π f D), and
-the sidebands at f ± 3r, 6r, … remain. The pitch stays steady while the taps'
+the sidebands at f ± 3r, 6r, … remain. With both modulators active, a
+sideband at f + m·r_slow + n·r_fast survives where m + n is a multiple of three,
+mixed terms such as f + r_fast − r_slow included; the tests check each
+modulator alone. The pitch stays steady while the taps'
 moving phases beat into a dense, animated tone. The slow sweep gives the broad
 movement, and the fast one the vibrato-like shimmer.
 

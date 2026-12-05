@@ -193,32 +193,47 @@ fn modulation_is_click_bounded_and_ramps_stay_finite() {
         .map(|w| (w[1] - w[0]).abs() as f64)
         .fold(0.0, f64::max);
     assert!(largest <= input_step * (1.0 + speed) * 1.01, "{largest}");
-    // Ramping between extremes keeps the taps inside the prepared buffer.
-    let (mut m, mut h) = mixer(RATE, 2);
-    h.set_effects(BusId::MASTER, &[Effect::Ensemble(effect)])
-        .unwrap();
-    let input = sine(211.0, 40_000);
-    h.play(
-        Audio::new(vec![input.clone(), input], RATE).unwrap(),
-        &Play::default(),
-    )
-    .unwrap();
-    h.at(100)
-        .set_effect(
-            BusId::MASTER,
-            0,
-            Effect::Ensemble(Ensemble {
-                slow_depth_ms: 0.0,
-                fast_depth_ms: 19.0,
-                delay_ms: 20.0,
-                ..effect
-            }),
-            Fade::new(0.3, audiobox::FadeCurve::EqualPower),
+    // Ramping between extremes keeps the taps inside the prepared buffer,
+    // and the update applies.
+    let ramped = |update: bool| {
+        let (mut m, mut h) = mixer(RATE, 2);
+        h.set_effects(BusId::MASTER, &[Effect::Ensemble(effect)])
+            .unwrap();
+        let input = sine(211.0, 40_000);
+        h.play(
+            Audio::new(vec![input.clone(), input], RATE).unwrap(),
+            &Play::default(),
         )
         .unwrap();
-    let mut out = vec![0.0; 80_000];
-    m.render(&mut out);
-    assert!(out.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+        if update {
+            h.at(100)
+                .set_effect(
+                    BusId::MASTER,
+                    0,
+                    Effect::Ensemble(Ensemble {
+                        slow_depth_ms: 0.0,
+                        fast_depth_ms: 19.0,
+                        delay_ms: 20.0,
+                        ..effect
+                    }),
+                    Fade::new(0.3, audiobox::FadeCurve::EqualPower),
+                )
+                .unwrap();
+        }
+        let mut out = vec![0.0; 80_000];
+        m.render(&mut out);
+        while let Some(event) = h.poll_event() {
+            assert!(
+                !matches!(event, MixerEvent::EffectsRejected(..)),
+                "{event:?}"
+            );
+        }
+        out
+    };
+    let (moved, still) = (ramped(true), ramped(false));
+    assert!(moved.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+    assert_eq!(moved[..200], still[..200]);
+    assert_ne!(moved[40_000..], still[40_000..]);
 }
 
 #[test]
@@ -247,6 +262,19 @@ fn invalid_settings_are_errors() {
             slow_rate: ModulationRate::Hertz(f64::NAN),
             ..Default::default()
         },
+        // Only the fast depth crosses the lower or upper bound.
+        Ensemble {
+            delay_ms: 1.5,
+            slow_depth_ms: 0.5,
+            fast_depth_ms: 1.0,
+            ..Default::default()
+        },
+        Ensemble {
+            delay_ms: 38.0,
+            slow_depth_ms: 1.0,
+            fast_depth_ms: 1.5,
+            ..Default::default()
+        },
         Ensemble {
             mix: 1.5,
             ..Default::default()
@@ -264,6 +292,19 @@ fn invalid_settings_are_errors() {
     }
     h.set_effects(BusId::MASTER, &[Effect::Ensemble(Ensemble::default())])
         .unwrap();
+    // The upper bound itself is accepted.
+    for (delay_ms, slow_depth_ms, fast_depth_ms) in [(30.0, 5.0, 5.0), (25.0, 10.0, 5.0)] {
+        h.set_effects(
+            BusId::MASTER,
+            &[Effect::Ensemble(Ensemble {
+                delay_ms,
+                slow_depth_ms,
+                fast_depth_ms,
+                ..Default::default()
+            })],
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -271,6 +312,25 @@ fn renders_are_chunk_independent_and_pinned() {
     let render = |chunk: usize| {
         let (mut m, mut h) = mixer(RATE, 2);
         h.set_effects(BusId::MASTER, &[Effect::Ensemble(Ensemble::default())])
+            .unwrap();
+        // A rate and depth ramp mid-render, and a paused stretch.
+        h.at(12_000)
+            .set_effect(
+                BusId::MASTER,
+                0,
+                Effect::Ensemble(Ensemble {
+                    slow_rate: ModulationRate::Hertz(1.5),
+                    fast_depth_ms: 0.6,
+                    ..Default::default()
+                }),
+                Fade::linear(0.1),
+            )
+            .unwrap();
+        h.at(30_000)
+            .pause_bus(BusId::MASTER, Fade::linear(0.01))
+            .unwrap();
+        h.at(36_000)
+            .resume_bus(BusId::MASTER, Fade::linear(0.01))
             .unwrap();
         let saw: Vec<f32> = (0..48_000)
             .map(|n| ((n as f64 * 220.0 / RATE as f64).fract() * 0.4 - 0.2) as f32)
@@ -290,4 +350,4 @@ fn renders_are_chunk_independent_and_pinned() {
     assert_eq!(whole, render(37));
     assert_eq!(hash(&whole), PINNED);
 }
-const PINNED: u64 = 12689870257460293518;
+const PINNED: u64 = 11315125404984541522;

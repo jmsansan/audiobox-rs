@@ -4,6 +4,9 @@
 
 ### Changed
 
+- `synth::Instrument` has a new public field, `strings` (#132); struct literals
+  need it, or `..Instrument::default()`.
+
 - `synth::Instrument` has a new public field, `morph`, and
   `synth::ControlParameter` two new variants, `TablePosition` and
   `TableLfoDepth` (#133). Struct literals need the field, or
@@ -44,6 +47,14 @@
   `..Instrument::default()`.
 
 ### Added
+
+- A string-machine voice (#132): `strings=CELLO,VIOLA,VIOLIN` replaces a
+  synthwave voice's first oscillator with phase-locked 16-, 8- and 4-foot saw
+  registers, and `ensemble=0..=100` adds a built-in three-phase ensemble that
+  reads each register's earlier phase instead of a delay line. Typed as
+  `synth::StringMachine`, with `Instrument::strings` for the classic slow pad.
+  Existing scores render the same bytes. `docs/string-machine.md` documents the
+  design, the rendered examples and the measurements.
 
 - An ensemble effect (#132): `mixer::effects::Effect::Ensemble`, the three-phase
   string-machine chorus. Three taps per channel a third of a cycle apart, each

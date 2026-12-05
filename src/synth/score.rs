@@ -247,6 +247,10 @@ pub struct Instrument {
     /// (#133). Needs `synthwave` and the default `waveform`; `None` keeps the
     /// waveform.
     pub morph: Option<super::MorphTable>,
+    /// A string machine in place of the synthwave voice's first oscillator
+    /// (#132). Needs `synthwave` and the default `waveform`, and excludes
+    /// `morph`; `None` keeps the waveform.
+    pub strings: Option<super::StringMachine>,
     /// Opt-in tracker sources, macros and quantization; `None` keeps legacy samples.
     pub chip: Option<super::ChipInstrument>,
     /// A finite synthesized one-shot instead of a melodic oscillator/ADSR.
@@ -283,6 +287,7 @@ impl Instrument {
         Self {
             synthwave: None,
             morph: None,
+            strings: None,
             chip: None,
             drum: None,
             fm: None,
@@ -308,6 +313,28 @@ impl Instrument {
     pub fn fm(settings: super::Fm) -> Self {
         Self {
             fm: Some(settings),
+            ..Self::default()
+        }
+    }
+    /// A string-machine pad (#132): eight synthwave voices, a 250 ms attack and
+    /// a 700 ms release, through a 5 kHz low-pass. Adjust any of them as for
+    /// other synthwave instruments.
+    pub fn strings(settings: super::StringMachine) -> Self {
+        Self {
+            synthwave: Some(super::Synthwave {
+                filter: Some(super::VoiceFilter {
+                    cutoff_hz: 5000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            strings: Some(settings),
+            envelope: Envelope {
+                attack_ms: 250,
+                decay_ms: 0,
+                sustain: 100,
+                release_ms: 700,
+            },
             ..Self::default()
         }
     }
@@ -369,6 +396,19 @@ impl Instrument {
                 ));
             }
         }
+        if let Some(strings) = &self.strings {
+            strings.validate()?;
+            if self.synthwave.is_none()
+                || self.morph.is_some()
+                || self.chip.is_some()
+                || self.waveform != Waveform::default()
+                || self.duty_sweep.is_some()
+            {
+                return Err(Error::invalid(
+                    "A string machine needs synthwave, no morph table or chip source, the default waveform and no duty sweep",
+                ));
+            }
+        }
         if let Some(wide) = self.synthwave {
             wide.validate()?;
             // A wavetable source may take a voice pool, opting in to per-note voices;
@@ -393,7 +433,7 @@ impl Instrument {
             }
             // A morph table replaces the first oscillator, so only a pulse
             // second oscillator can take a width.
-            let first = if self.morph.is_some() {
+            let first = if self.morph.is_some() || self.strings.is_some() {
                 Waveform::Sawtooth
             } else {
                 self.waveform
@@ -407,12 +447,12 @@ impl Instrument {
             }
             // A synced pulse takes the set width only, so with a table the
             // width LFO needs a free-running pulse osc2.
-            if self.morph.is_some()
+            if (self.morph.is_some() || self.strings.is_some())
                 && wide.pulse_width_lfo.is_some()
                 && wide.osc2.is_some_and(|o| o.sync)
             {
                 return Err(Error::invalid(
-                    "With a morph table, lfo-pw needs a pulse osc2 without sync",
+                    "With a morph table or string machine, lfo-pw needs a pulse osc2 without sync",
                 ));
             }
         }
