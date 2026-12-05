@@ -323,6 +323,11 @@ impl Oscillator {
             } else {
                 (end - cut) as f64 / increment as f64
             };
+            // A reset at the sample itself: a naive slave already sounds the
+            // restarted cycle (a band-limited one sits at the step's midpoint).
+            if after >= 1.0 && self.aliasing == Aliasing::Naive {
+                value = zero;
+            }
             lobes(
                 after,
                 zero - left,
@@ -919,6 +924,21 @@ mod tests {
         );
         let y = s.next_synced(Waveform::Pulse(Duty::Half), Some(0.25), 0.0, rate, None);
         assert_eq!((x, y), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_naive_reset_at_the_sample_sounds_the_restarted_cycle() {
+        let rate = 1u32 << 20;
+        let pulse = Waveform::Pulse(Duty::Quarter);
+        for (aliasing, want) in [(Aliasing::Naive, 1.0), (Aliasing::BandLimited, 0.0)] {
+            let mut s = Oscillator::new(aliasing);
+            s.phase = ONE / 4;
+            assert_eq!(s.next_synced(pulse, None, 0.0, rate, Some(1.0)), want);
+            let mut s = Oscillator::new(aliasing);
+            s.phase = ONE / 2;
+            let x = s.next_synced(pulse, None, 0.01 * rate as f64, rate, Some(1.0));
+            assert_eq!(x, want, "{aliasing:?}");
+        }
     }
     /// Hann-windowed magnitude of `x` at `f` turns per sample.
     fn magnitude(x: &[f64], f: f64) -> f64 {

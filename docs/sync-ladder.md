@@ -49,7 +49,10 @@ the next sample:
 - **At the reset:** the jump in value back to the cycle's start and, for a
   triangle, the change of slope. The value before is taken as the limit from
   below, so an edge the reset coincides with is counted once, and an edge the
-  reset pre-empts (a pulse reset just as it would fall) not at all.
+  reset pre-empts (a pulse reset just as it would fall) not at all. When the
+  phase has not moved before the reset (a reset at the sample itself, or a
+  stopped slave), the value before is the sample's own. With naive aliasing, a
+  reset at the sample itself sounds the restarted cycle at once.
 - **After the reset:** the edges of the restarted phase within the rest of the
   interval.
 
@@ -82,7 +85,7 @@ stages with zero-delay feedback, the loop solved and then saturated (Zavalishin,
   (from Q ≈ 9.1) and rings as a sine at the cutoff. The saturation bounds that
   tone instead of letting it grow.
 - **Passband.** The input is raised by 1 + feedback, so the bass keeps unity
-  gain as the resonance rises. An uncompensated ladder thins out instead. For
+  small-signal gain as the resonance rises. An uncompensated ladder thins out instead. For
   small signals and feedback k below 4, the gain at the cutoff is
   (1 + k) / (4 - k). Louder signals saturate, which lowers both the bass and
   the peak.
