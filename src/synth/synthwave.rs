@@ -6,11 +6,21 @@ use crate::math::{cos_turns, exp2, sin_turns};
 use crate::{Error, Result};
 
 /// Low/high-pass have a 12 dB/octave slope; band-pass has a normalized peak.
+/// The ladder is a four-pole, 24 dB/octave low-pass (#127).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FilterMode {
     LowPass,
     HighPass,
     BandPass,
+    /// Four one-pole low-pass stages in a resonant feedback loop, in the style of
+    /// the transistor ladder: 24 dB/octave, and for small signals -12 dB at the
+    /// cutoff without resonance. `resonance` maps linearly from Q 0.5 (no feedback) to Q 10
+    /// (feedback 4.4; the loop oscillates above 4, from Q 9.1). The input is
+    /// compensated so the bass keeps unity small-signal gain as the resonance
+    /// rises, and the
+    /// loop saturates softly, so it stays bounded at any setting. See
+    /// `docs/sync-ladder.md`.
+    Ladder,
 }
 /// A per-note trapezoidal state-variable filter. Output is not limited: resonance
 /// can exceed full scale. Applied before the amplitude envelope, so tails are bounded.
@@ -27,6 +37,10 @@ pub struct VoiceFilter {
     pub envelope: Envelope,
     /// Peak envelope offset, -9600..=9600 cents.
     pub envelope_cents: i16,
+    /// Ladder input drive, 0..=100 percent: 0 to 24 dB of gain into the
+    /// ladder's saturation, with the output scaled back by the same gain. Only
+    /// the ladder takes it.
+    pub drive: u8,
 }
 impl Default for VoiceFilter {
     fn default() -> Self {
@@ -37,6 +51,7 @@ impl Default for VoiceFilter {
             keytrack: 0,
             envelope: Envelope::default(),
             envelope_cents: 0,
+            drive: 0,
         }
     }
 }
@@ -121,15 +136,31 @@ pub struct SecondOscillator {
     pub cents: i8,
     /// Level relative to the first oscillator, 0..=100 percent.
     pub level: u8,
+    /// Hard sync (#127): the first oscillator of the layer restarts this one's
+    /// cycle at every one of its own, so this one's pitch shapes the timbre
+    /// rather than the note. A synced pulse takes the set width but not the
+    /// width LFO, and a width change waits for the next reset.
+    pub sync: bool,
+    /// Pitch envelope of this oscillator, an ADSR with the amplitude envelope's
+    /// units and bounds, scaled by `envelope_cents`.
+    pub envelope: Envelope,
+    /// Peak pitch offset of the envelope, -4800..=4800 cents; 0 disables it.
+    pub envelope_cents: i16,
+    /// Pitch LFO of this oscillator alone, depth 0..=2400 cents.
+    pub lfo: Option<Lfo>,
 }
 impl Default for SecondOscillator {
-    /// A saw one octave down at full level.
+    /// A saw one octave down at full level, free-running.
     fn default() -> Self {
         Self {
             waveform: Waveform::Sawtooth,
             semitones: -12,
             cents: 0,
             level: 100,
+            sync: false,
+            envelope: Envelope::default(),
+            envelope_cents: 0,
+            lfo: None,
         }
     }
 }
@@ -238,12 +269,16 @@ impl Synthwave {
                 || !(50..=1000).contains(&f.resonance)
                 || f.keytrack > 200
                 || !(-9600..=9600).contains(&f.envelope_cents)
+                || f.drive > 100
+                || (f.drive > 0 && f.mode != FilterMode::Ladder)
                 || e.sustain > 100
                 || [e.attack_ms, e.decay_ms, e.release_ms]
                     .iter()
                     .any(|&t| t > 60000)
             {
-                return Err(Error::invalid("Invalid voice filter or filter envelope"));
+                return Err(Error::invalid(
+                    "Invalid voice filter or filter envelope (drive is 0..=100, ladder only)",
+                ));
             }
         } else if self.cutoff_lfo.is_some() {
             return Err(Error::invalid("Cutoff LFO requires a filter"));
@@ -271,6 +306,22 @@ impl Synthwave {
             return Err(Error::invalid(
                 "The second oscillator needs pulse, saw or triangle, -24..=24 semitones, -100..=100 cents and level 0..=100",
             ));
+        }
+        if let Some(o) = self.osc2 {
+            let e = o.envelope;
+            if !(-4800..=4800).contains(&o.envelope_cents)
+                || e.sustain > 100
+                || [e.attack_ms, e.decay_ms, e.release_ms]
+                    .iter()
+                    .any(|&t| t > 60000)
+            {
+                return Err(Error::invalid(
+                    "The second oscillator's pitch envelope needs -4800..=4800 cents and ADSR bounds",
+                ));
+            }
+            if let Some(lfo) = o.lfo {
+                lfo.validate(2400)?;
+            }
         }
         if self
             .sub
@@ -351,21 +402,79 @@ impl FilterState {
         self.ic1 = 2.0 * v1 - self.ic1;
         self.ic2 = 2.0 * v2 - self.ic2;
         match mode {
-            FilterMode::LowPass => v2,
+            FilterMode::LowPass | FilterMode::Ladder => v2,
             FilterMode::HighPass => x - k * v1 - v2,
             FilterMode::BandPass => k * v1,
         }
     }
 }
+/// log2(10) / 20: decibels to a base-2 exponent.
+const LOG2_10_OVER_20: f64 = 0.166_096_404_744_368_1;
+/// The ladder's feedback at Q 10. The loop oscillates above 4; 4.4 makes the
+/// top of the range sustain a tone, held by the saturation.
+const MAX_LADDER_FEEDBACK: f64 = 4.4;
+/// The level around which the ladder's loop saturates.
+const LADDER_LIMIT: f64 = 2.0;
+
+/// `LADDER_LIMIT * tanh(x / LADDER_LIMIT)`, with the crate's deterministic `exp`.
+fn saturate(x: f64) -> f64 {
+    let e = crate::math::exp(2.0 * x / LADDER_LIMIT);
+    if e.is_infinite() {
+        LADDER_LIMIT
+    } else {
+        LADDER_LIMIT * (1.0 - 2.0 / (e + 1.0))
+    }
+}
+
+/// A four-pole ladder low-pass with zero-delay feedback (#127): four
+/// trapezoidal one-pole stages, the loop solved linearly, then the loop input
+/// saturated, with the passband gain compensated. Vadim Zavalishin, "The Art
+/// of VA Filter Design", 2018, ch. 5.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ladder {
+    stages: [f64; 4],
+}
+impl Ladder {
+    /// One sample: `g` is the prewarped `tan(pi * cutoff / rate)`, `feedback`
+    /// 0..=4.4 and `drive` the input gain.
+    fn sample(&mut self, x: f64, g: f64, feedback: f64, drive: f64) -> f64 {
+        let gain = g / (1.0 + g);
+        // Each stage gives y = G x + (1 - G) s, so the cascade gives
+        // G^4 * input + part, where part collects the stored states.
+        let g4 = gain * gain * gain * gain;
+        let mut part = 0.0;
+        for s in self.stages {
+            part = gain * part + (1.0 - gain) * s;
+        }
+        // The input is raised by 1 + feedback, so the passband keeps unity
+        // gain as the resonance rises (an uncompensated ladder loses its bass).
+        let x = x * drive * (1.0 + feedback);
+        let estimate = (g4 * x + part) / (1.0 + feedback * g4);
+        let mut u = saturate(x - feedback * estimate);
+        for s in &mut self.stages {
+            let v = (u - *s) * gain;
+            let y = v + *s;
+            *s = y + v;
+            u = y;
+        }
+        u / drive
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct WideVoice {
     oscillators: [Oscillator; 8],
     second: [Oscillator; 8],
     sub: Oscillator,
     filters: [FilterState; 2],
+    ladders: [Ladder; 2],
     age: u64,
     released: Option<(u64, f64)>,
     filter_level: f64,
+    /// The second oscillator's pitch-envelope level, and its age and level at
+    /// release.
+    osc2_level: f64,
+    osc2_released: Option<(u64, f64)>,
     pub pitch: f64,
     from: f64,
     target: f64,
@@ -382,9 +491,12 @@ impl WideVoice {
             second: std::array::from_fn(|_| Oscillator::new(super::Aliasing::BandLimited)),
             sub: Oscillator::new(super::Aliasing::BandLimited),
             filters: [FilterState::default(); 2],
+            ladders: [Ladder::default(); 2],
             age: 0,
             released: None,
             filter_level: 0.0,
+            osc2_level: 0.0,
+            osc2_released: None,
             pitch: 0.0,
             from: 0.0,
             target: 0.0,
@@ -406,7 +518,10 @@ impl WideVoice {
             self.age = 0;
             self.released = None;
             self.filter_level = 0.0;
+            self.osc2_level = 0.0;
+            self.osc2_released = None;
             self.filters = [FilterState::default(); 2];
+            self.ladders = [Ladder::default(); 2];
             for (i, (osc, second)) in self
                 .oscillators
                 .iter_mut()
@@ -428,6 +543,9 @@ impl WideVoice {
     pub fn release(&mut self) {
         if self.released.is_none() {
             self.released = Some((0, self.filter_level));
+        }
+        if self.osc2_released.is_none() {
+            self.osc2_released = Some((0, self.osc2_level));
         }
     }
     pub fn sample(
@@ -488,14 +606,49 @@ impl WideVoice {
         };
         let second = s.osc2.map(|o| {
             let level = get(ControlParameter::Osc2Level).unwrap_or(o.level as f64) / 100.0;
-            (o.waveform, level)
+            // The pitch envelope, LFO and control, as one ratio.
+            let mut cents = 0.0;
+            if o.envelope_cents != 0 {
+                self.osc2_level = if let Some((age, from)) = &mut self.osc2_released {
+                    let release = frames(o.envelope.release_ms, plan.rate);
+                    let level = if release == 0 {
+                        0.0
+                    } else {
+                        *from * (1.0 - (*age as f64 / release as f64).min(1.0))
+                    };
+                    *age += 1;
+                    level
+                } else {
+                    envelope(o.envelope, self.age, plan.rate)
+                };
+                cents += o.envelope_cents as f64 * self.osc2_level;
+            }
+            cents += lfo(o.lfo, ControlParameter::Osc2LfoDepth);
+            if let Some(offset) = get(ControlParameter::Osc2PitchCents) {
+                cents += offset;
+            }
+            let ratio = if cents == 0.0 {
+                plan.osc2_ratio
+            } else {
+                plan.osc2_ratio * exp2(cents / 1200.0)
+            };
+            // A synced pulse takes the set width, without its LFO.
+            let width = get(ControlParameter::PulseWidth)
+                .or(s.pulse_width.map(|w| w as f64))
+                .map(|w| w / 100.0);
+            (o.waveform, level, ratio, o.sync, width)
         });
         let mut out = [0.0; 2];
         for i in 0..s.unison as usize {
             let mut sample = next(&mut self.oscillators[i], wave, hz * plan.ratios[i]);
-            if let Some((wave, level)) = second {
-                let hz = hz * plan.ratios[i] * plan.osc2_ratio;
-                sample += next(&mut self.second[i], wave, hz) * level;
+            if let Some((wave, level, ratio, sync, width)) = second {
+                let hz = hz * plan.ratios[i] * ratio;
+                sample += if sync {
+                    let reset = self.oscillators[i].wrap();
+                    self.second[i].next_synced(wave, width, hz, plan.rate, reset)
+                } else {
+                    next(&mut self.second[i], wave, hz)
+                } * level;
             }
             let sample = sample / s.unison as f64;
             let pan = plan.pans[i];
@@ -538,8 +691,18 @@ impl WideVoice {
             let g = self.coefficient.3;
             let k = get(ControlParameter::ResonanceQ)
                 .map_or_else(|| 100.0 / f.resonance as f64, |q| 1.0 / q);
-            for (state, value) in self.filters.iter_mut().zip(&mut out) {
-                *value = state.sample(*value, f.mode, g, k);
+            if f.mode == FilterMode::Ladder {
+                // Q 0.5..=10 to feedback 0..=4.4.
+                let q = get(ControlParameter::ResonanceQ).unwrap_or(f.resonance as f64 / 100.0);
+                let feedback = (q - 0.5) * (MAX_LADDER_FEEDBACK / 9.5);
+                let drive = exp2(f.drive as f64 * 0.24 * LOG2_10_OVER_20);
+                for (state, value) in self.ladders.iter_mut().zip(&mut out) {
+                    *value = state.sample(*value, g, feedback, drive);
+                }
+            } else {
+                for (state, value) in self.filters.iter_mut().zip(&mut out) {
+                    *value = state.sample(*value, f.mode, g, k);
+                }
             }
         }
         let amp = s.amplitude_lfo.map_or(1.0, |l| {
@@ -619,6 +782,90 @@ mod tests {
             assert!(response(FilterMode::BandPass, 4.0, freq) < 0.04);
         }
     }
+    /// The ladder's gain at `freq` for a small sine, with feedback `k`.
+    fn ladder_response(k: f64, freq: f64, amplitude: f64, drive: f64) -> f64 {
+        let rate = 48000.0;
+        let g = sin_turns(1000.0 / (2.0 * rate)) / cos_turns(1000.0 / (2.0 * rate));
+        let mut ladder = Ladder::default();
+        let (mut input, mut output) = (0.0, 0.0);
+        for n in 0..96000 {
+            let x = amplitude * sin_turns(n as f64 * freq / rate);
+            let y = ladder.sample(x, g, k, drive);
+            if n >= 48000 {
+                input += x * x;
+                output += y * y;
+            }
+        }
+        (output / input).sqrt()
+    }
+    #[test]
+    fn the_ladder_has_its_designed_slope_cutoff_and_resonance() {
+        let db = |gain: f64| 20.0 * gain.log10();
+        // Without feedback: -12 dB at the cutoff, flat well below, and 24 dB per
+        // octave well above.
+        let small = 1e-3;
+        assert!((db(ladder_response(0.0, 1000.0, small, 1.0)) + 12.04).abs() < 0.1);
+        assert!(db(ladder_response(0.0, 50.0, small, 1.0)).abs() < 0.05);
+        // Four prewarped one-pole stages: the analogue response with
+        // frequencies warped by tan; about 24 dB per octave well above.
+        let warp = |f: f64| (std::f64::consts::PI * f / 48000.0).tan();
+        for f in [2000.0, 4000.0, 8000.0, 16000.0] {
+            let want = -40.0 * (1.0 + (warp(f) / warp(1000.0)).powi(2)).log10();
+            let got = db(ladder_response(0.0, f, small, 1.0));
+            assert!((got - want).abs() < 0.2, "{f} Hz: {got} vs {want}");
+        }
+        let octave = db(ladder_response(0.0, 2000.0, small, 1.0))
+            - db(ladder_response(0.0, 4000.0, small, 1.0));
+        assert!(octave > 21.0, "{octave}");
+        // With feedback k the cutoff gain is (1 + k) / (4 - k) (the analogue
+        // ladder's H(j wc) = -1/4 in a loop, with the input compensation), and
+        // the bass stays at unity.
+        for k in [1.0, 2.0, 3.0, 3.5] {
+            let peak = ladder_response(k, 1000.0, small, 1.0);
+            assert!(
+                (peak * (4.0 - k) / (1.0 + k) - 1.0).abs() < 0.03,
+                "k={k}: {peak}"
+            );
+            let bass = ladder_response(k, 20.0, small, 1.0);
+            assert!((bass - 1.0).abs() < 0.02, "k={k}: {bass}");
+        }
+        // Drive saturates loud input but leaves quiet input as without drive.
+        let clean = ladder_response(0.0, 100.0, small, 1.0);
+        let quiet = ladder_response(0.0, 100.0, small, 16.0);
+        assert!((quiet / clean - 1.0).abs() < 0.001, "{quiet} vs {clean}");
+        let loud = ladder_response(0.0, 100.0, 1.0, 16.0);
+        assert!(loud / clean < 0.3, "{loud}");
+    }
+    #[test]
+    fn the_ladder_self_oscillates_boundedly_and_survives_sweeps() {
+        let rate = 48000.0;
+        // At the top feedback a click starts a sustained tone at the cutoff.
+        let g = sin_turns(1000.0 / (2.0 * rate)) / cos_turns(1000.0 / (2.0 * rate));
+        let mut ladder = Ladder::default();
+        let mut out = Vec::new();
+        for n in 0..48000 {
+            out.push(ladder.sample(if n == 0 { 1.0 } else { 0.0 }, g, MAX_LADDER_FEEDBACK, 1.0));
+        }
+        let late = &out[40000..];
+        let peak = late.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        assert!(peak > 0.1 && peak < 2.0 * LADDER_LIMIT, "{peak}");
+        let crossings = late
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        let hz = crossings as f64 * rate / late.len() as f64;
+        assert!((hz / 1000.0 - 1.0).abs() < 0.05, "{hz}");
+        // Extreme drive, feedback and cutoff sweeps stay finite and bounded.
+        let mut ladder = Ladder::default();
+        for n in 0..200_000 {
+            let turns =
+                (20.0 + 21_580.0 * (0.5 + 0.5 * sin_turns(n as f64 * 7.0 / rate))) / (2.0 * rate);
+            let g = sin_turns(turns) / cos_turns(turns);
+            let x = if (n / 37) % 2 == 0 { 1.0 } else { -1.0 };
+            let y = ladder.sample(x, g, MAX_LADDER_FEEDBACK, 16.0);
+            assert!(y.is_finite() && y.abs() < 4.0 * LADDER_LIMIT, "{n}: {y}");
+        }
+    }
     #[test]
     fn glide_reaches_target_at_the_exact_prepared_duration() {
         let plan = WidePlan::new(
@@ -652,6 +899,7 @@ mod tests {
                 FilterMode::LowPass,
                 FilterMode::HighPass,
                 FilterMode::BandPass,
+                FilterMode::Ladder,
             ] {
                 let plan = WidePlan::new(
                     Synthwave {
@@ -664,6 +912,7 @@ mod tests {
                             resonance: 1000,
                             keytrack: 200,
                             envelope_cents: 9600,
+                            drive: if mode == FilterMode::Ladder { 100 } else { 0 },
                             envelope: Envelope {
                                 attack_ms: 1,
                                 decay_ms: 2,

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 /// Maximum retained controls/results in one source's replayable plan.
 pub const MAX_SYNTH_CONTROLS: usize = 65536;
-pub(super) const PARAMETERS: usize = 22;
+pub(super) const PARAMETERS: usize = 24;
 
 /// Supported continuous quantities. Structural instrument edits are not controls.
 /// `FromStr` accepts the documented kebab-case names; unsupported names return
@@ -57,6 +57,12 @@ pub enum ControlParameter {
     /// Synthwave sub-oscillator level, 0..=100 percent; the sub-oscillator must
     /// be configured.
     SubLevel,
+    /// Synthwave second-oscillator pitch offset, -4800..=4800 cents, added to
+    /// its envelope and LFO (#127); the oscillator must be configured.
+    Osc2PitchCents,
+    /// Synthwave second-oscillator LFO depth, 0..=2400 cents; a configured LFO
+    /// is required.
+    Osc2LfoDepth,
 }
 impl ControlParameter {
     /// The level control of FM operator 1..=6.
@@ -91,6 +97,8 @@ impl ControlParameter {
             Self::PulseWidth => (5.0, 95.0),
             Self::PulseWidthLfoDepth => (0.0, 45.0),
             Self::Osc2Level | Self::SubLevel => (0.0, 100.0),
+            Self::Osc2PitchCents => (-4800.0, 4800.0),
+            Self::Osc2LfoDepth => (0.0, 2400.0),
             _ => (0.0, 99.0),
         };
         if !value.is_finite() || !(min..=max).contains(&value) {
@@ -127,6 +135,8 @@ impl FromStr for ControlParameter {
             "pulse-width-lfo-depth" => Self::PulseWidthLfoDepth,
             "osc2-level" => Self::Osc2Level,
             "sub-level" => Self::SubLevel,
+            "osc2-pitch-cents" => Self::Osc2PitchCents,
+            "osc2-lfo-depth" => Self::Osc2LfoDepth,
             _ => return Err(Error::invalid("Unsupported synth control parameter")),
         })
     }

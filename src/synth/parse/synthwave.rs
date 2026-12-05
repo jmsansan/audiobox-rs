@@ -20,6 +20,7 @@ pub(super) fn is_key(key: &str) -> bool {
             | "cutoff"
             | "resonance"
             | "keytrack"
+            | "drive"
             | "filter-adsr"
             | "filter-env"
             | "pw"
@@ -27,6 +28,9 @@ pub(super) fn is_key(key: &str) -> bool {
             | "osc2-pitch"
             | "osc2-detune"
             | "osc2-level"
+            | "osc2-sync"
+            | "osc2-env"
+            | "osc2-adsr"
             | "sub"
             | "sub-level"
     ) || key.starts_with("lfo-")
@@ -116,7 +120,10 @@ pub(super) fn apply(
                     "lowpass" => FilterMode::LowPass,
                     "highpass" => FilterMode::HighPass,
                     "bandpass" => FilterMode::BandPass,
-                    _ => return Err(pos.syntax("Expected lowpass, highpass or bandpass")),
+                    "ladder" => FilterMode::Ladder,
+                    _ => {
+                        return Err(pos.syntax("Expected lowpass, highpass, bandpass or ladder"));
+                    }
                 })
             }
             "cutoff" => {
@@ -125,6 +132,10 @@ pub(super) fn apply(
             }
             "resonance" => {
                 filter.resonance = range(50, 1000)? as u16;
+                filter_option = Some(pos);
+            }
+            "drive" => {
+                filter.drive = range(0, 100)? as u8;
                 filter_option = Some(pos);
             }
             "keytrack" => {
@@ -175,6 +186,31 @@ pub(super) fn apply(
             }
             "osc2-level" => {
                 osc2.level = range(0, 100)? as u8;
+                osc2_option = Some(pos);
+            }
+            "osc2-sync" => {
+                osc2.sync = switch(&value, pos)?;
+                osc2_option = Some(pos);
+            }
+            "osc2-env" => {
+                osc2.envelope_cents = range(-4800, 4800)? as i16;
+                osc2_option = Some(pos);
+            }
+            "osc2-adsr" => {
+                let parts: Vec<_> = value.split(',').collect();
+                let [a, d, s, r] = parts.as_slice() else {
+                    return Err(pos.syntax("osc2-adsr needs attack,decay,sustain,release"));
+                };
+                osc2.envelope = Envelope {
+                    attack_ms: bounded(a, 0, 60000, pos)? as u32,
+                    decay_ms: bounded(d, 0, 60000, pos)? as u32,
+                    sustain: bounded(s, 0, 100, pos)? as u8,
+                    release_ms: bounded(r, 0, 60000, pos)? as u32,
+                };
+                osc2_option = Some(pos);
+            }
+            "lfo-osc2" => {
+                osc2.lfo = Some(lfo(&value, pos, 2400)?);
                 osc2_option = Some(pos);
             }
             "sub" => sub_octaves = Some(range(1, 2)? as u8),
