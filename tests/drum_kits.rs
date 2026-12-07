@@ -195,8 +195,8 @@ fn kits_have_their_characters() {
     assert!(digital.iter().all(|x| (x * 128.0).fract() == 0.0));
     let held = digital.windows(2).filter(|w| w[0] == w[1]).count();
     assert!(held > digital.len() / 4, "{held}");
-    // The analog kit saturates its tones: the kick gains odd harmonics over a
-    // clean sine kick at the same settings.
+    // The analog kit saturates its tones: the clave gains odd harmonics over a
+    // clean sine clave at the same settings.
     let analog = Drum::new(DrumKind::Clave, DrumKit::Analog);
     let clean = hit(Drum {
         kit: DrumKit::Electronic,
