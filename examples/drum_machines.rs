@@ -41,7 +41,7 @@ fn main() -> Result<()> {
         PathBuf::from,
     );
     std::fs::create_dir_all(&dir)?;
-    let mut write = |name: &str, text: &str| -> Result<()> {
+    let write = |name: &str, text: &str| -> Result<()> {
         let audio = Score::parse(text)?.render_stereo(48_000)?;
         std::fs::write(dir.join(name), encode(&audio, AudioFormat::Wav)?)?;
         println!("{name}");
