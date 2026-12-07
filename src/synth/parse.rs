@@ -463,6 +463,13 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                     "tom" => super::DrumKind::Tom,
                     "clap" => super::DrumKind::Clap,
                     "crash" => super::DrumKind::Crash,
+                    "low-tom" => super::DrumKind::LowTom,
+                    "high-tom" => super::DrumKind::HighTom,
+                    "rimshot" => super::DrumKind::Rimshot,
+                    "cowbell" => super::DrumKind::Cowbell,
+                    "clave" => super::DrumKind::Clave,
+                    "ride" => super::DrumKind::Ride,
+                    "shaker" => super::DrumKind::Shaker,
                     _ => return Err(value_pos.syntax("Unknown drum kind")),
                 })
             }
@@ -470,11 +477,17 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                 drum_kit = Some(match value {
                     "chiptune" => super::DrumKit::Chiptune,
                     "electronic" => super::DrumKit::Electronic,
-                    _ => return Err(value_pos.syntax("Kit must be chiptune or electronic")),
+                    "analog" => super::DrumKit::Analog,
+                    "digital" => super::DrumKit::Digital,
+                    _ => {
+                        return Err(
+                            value_pos.syntax("Kit must be chiptune, electronic, analog or digital")
+                        );
+                    }
                 })
             }
             "drum-pitch" | "drum-tone" | "drum-noise" | "drum-mix" | "drum-click" | "drum-seed"
-            | "drum-sweep" => {
+            | "drum-sweep" | "drum-colour" => {
                 let count = if key == "drum-sweep" { 2 } else { 1 };
                 let values = numbers(count..=count)?
                     .into_iter()
@@ -596,6 +609,7 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
                 "drum-noise" => drum.noise_ms = values[0],
                 "drum-mix" => drum.noise_percent = as_u8(values[0])?,
                 "drum-click" => drum.click_percent = as_u8(values[0])?,
+                "drum-colour" => drum.colour = as_u8(values[0])?,
                 "drum-seed" => drum.seed = values[0],
                 "drum-sweep" => {
                     drum.sweep_cents = as_u16(values[0])?;

@@ -3,11 +3,20 @@ use super::wave::{Aliasing, Oscillator, Waveform};
 use crate::math::{exp, exp2, sin_turns};
 use crate::{Audio, Error, Limits, Result};
 
-/// Character of the oscillators and noise, rather than a model of one console.
+/// Character of the oscillators and noise, rather than a model of one console
+/// or drum machine.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DrumKit {
+    /// Triangle tones and clocked 15-bit noise.
     Chiptune,
+    /// Clean sines, filtered noise and a six-oscillator metal bank.
     Electronic,
+    /// In the spirit of classic analogue machines (#131): deeper, longer
+    /// kicks and toms, softly saturated tones, a more metallic bank.
+    Analog,
+    /// In the spirit of early digital machines (#131): the electronic sounds
+    /// held at 25 kHz and quantized to 8 bits, with their grit.
+    Digital,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -16,9 +25,38 @@ pub enum DrumKind {
     Snare,
     ClosedHat,
     OpenHat,
+    /// The middle tom.
     Tom,
     Clap,
     Crash,
+    /// A tom about a fifth below [`DrumKind::Tom`] (#131).
+    LowTom,
+    /// A tom about a fourth above [`DrumKind::Tom`] (#131).
+    HighTom,
+    /// A short, high knock of two partials and a sharp click (#131).
+    Rimshot,
+    /// Two detuned square partials a fifth apart, ringing (#131).
+    Cowbell,
+    /// A short, pure high sine (#131).
+    Clave,
+    /// The metal bank, higher and longer than the crash, more ping than wash
+    /// (#131).
+    Ride,
+    /// Bright noise with a softened 12 ms attack (#131).
+    Shaker,
+}
+impl DrumKind {
+    /// Whether the piece uses the metal bank and metallic noise.
+    fn metallic(self) -> bool {
+        matches!(
+            self,
+            Self::ClosedHat | Self::OpenHat | Self::Crash | Self::Ride
+        )
+    }
+    /// Whether the piece has no tone component.
+    fn toneless(self) -> bool {
+        matches!(self, Self::Clap | Self::Shaker)
+    }
 }
 
 /// A drum preset with integer, portable controls. Notes transpose pitched components
@@ -46,18 +84,35 @@ pub struct Drum {
     pub click_percent: u8,
     /// Fixed noise seed. Zero maps to one; the chiptune register uses its low 15 bits.
     pub seed: u32,
+    /// Noise colour, 0..=100 (#131): moves the noise band two octaves down at
+    /// 0 and two up at 100. 50, the default, keeps each piece's band.
+    pub colour: u8,
 }
 impl Drum {
     pub fn new(kind: DrumKind, kit: DrumKit) -> Self {
         use DrumKind::*;
-        let (pitch, tone, noise, sweep, sweep_ms, blend, click) = match kind {
-            Kick => (55, 400, 0, 2400, 35, 0, 25),
-            Snare => (180, 100, 220, 0, 0, 70, 10),
-            ClosedHat => (3400, 45, 60, 0, 0, 80, 0),
-            OpenHat => (3400, 350, 450, 0, 0, 80, 0),
-            Tom => (130, 420, 80, 1200, 50, 15, 10),
-            Clap => (1800, 0, 180, 0, 0, 100, 0),
-            Crash => (2300, 1200, 1800, 0, 0, 65, 0),
+        let (pitch, tone, noise, sweep, sweep_ms, blend, click) = match (kit, kind) {
+            (DrumKit::Analog, Kick) => (48, 650, 0, 1800, 60, 0, 15),
+            (DrumKit::Analog, Snare) => (200, 140, 260, 0, 0, 55, 15),
+            (DrumKit::Analog, ClosedHat) => (3400, 45, 60, 0, 0, 60, 0),
+            (DrumKit::Analog, OpenHat) => (3400, 350, 450, 0, 0, 60, 0),
+            (DrumKit::Analog, LowTom) => (85, 600, 60, 900, 80, 8, 10),
+            (DrumKit::Analog, Tom) => (125, 520, 60, 900, 70, 8, 10),
+            (DrumKit::Analog, HighTom) => (170, 440, 60, 900, 60, 8, 10),
+            (_, Kick) => (55, 400, 0, 2400, 35, 0, 25),
+            (_, Snare) => (180, 100, 220, 0, 0, 70, 10),
+            (_, ClosedHat) => (3400, 45, 60, 0, 0, 80, 0),
+            (_, OpenHat) => (3400, 350, 450, 0, 0, 80, 0),
+            (_, Tom) => (130, 420, 80, 1200, 50, 15, 10),
+            (_, Clap) => (1800, 0, 180, 0, 0, 100, 0),
+            (_, Crash) => (2300, 1200, 1800, 0, 0, 65, 0),
+            (_, LowTom) => (90, 480, 80, 1200, 55, 15, 10),
+            (_, HighTom) => (180, 360, 70, 1200, 45, 15, 10),
+            (_, Rimshot) => (480, 35, 25, 0, 0, 25, 60),
+            (_, Cowbell) => (540, 350, 0, 0, 0, 0, 5),
+            (_, Clave) => (2500, 45, 0, 0, 0, 0, 0),
+            (_, Ride) => (2900, 1800, 900, 0, 0, 40, 5),
+            (_, Shaker) => (6000, 0, 140, 0, 0, 100, 0),
         };
         let mut drum = Self {
             kind,
@@ -70,12 +125,13 @@ impl Drum {
             noise_percent: blend,
             click_percent: click,
             seed: 1,
+            colour: 50,
         };
         if kit == DrumKit::Chiptune {
             drum.tone_ms = tone * 3 / 4;
             drum.noise_ms = noise * 3 / 4;
             drum.click_percent = click / 2;
-            if matches!(kind, ClosedHat | OpenHat | Crash) {
+            if kind.metallic() {
                 drum.noise_percent = 100;
             }
         }
@@ -89,16 +145,17 @@ impl Drum {
             || self.sweep_cents > 4800
             || self.noise_percent > 100
             || self.click_percent > 100
+            || self.colour > 100
         {
             return Err(Error::invalid(
-                "Drum pitch, envelope, sweep or blend is outside its documented range",
+                "Drum pitch, envelope, sweep, blend or colour is outside its documented range",
             ));
         }
         Ok(())
     }
     /// Finite duration including a clap's bursts and the click, excluding muted components.
     pub fn duration_ms(&self) -> u32 {
-        let tone = if self.noise_percent < 100 && self.kind != DrumKind::Clap {
+        let tone = if self.noise_percent < 100 && !self.kind.toneless() {
             self.tone_ms
         } else {
             0
@@ -142,6 +199,8 @@ pub(super) struct DrumPlan {
     attack: u64,
     click: u64,
     burst: u64,
+    /// The noise attack: 1 ms, or the shaker's 12 ms.
+    noise_attack: u64,
     offsets: [u64; 4],
     low: f64,
     high: f64,
@@ -150,18 +209,29 @@ impl DrumPlan {
     pub(super) fn new(settings: Drum, rate: u32) -> Self {
         let samples = |ms: u32| (ms as u64 * rate as u64 + 500) / 1000;
         let (low, high) = match settings.kind {
-            DrumKind::Kick | DrumKind::Tom => (8000.0, 1500.0),
+            DrumKind::Kick | DrumKind::Tom | DrumKind::LowTom | DrumKind::HighTom => {
+                (8000.0, 1500.0)
+            }
             DrumKind::Snare => (8000.0, 700.0),
+            DrumKind::Rimshot => (9000.0, 1800.0),
             DrumKind::Clap => (6500.0, 1000.0),
             _ => (14_000.0, 5000.0),
         };
+        // Colour moves the band up to two octaves either way; the default
+        // leaves it exactly in place.
+        let shift = if settings.colour == 50 {
+            1.0
+        } else {
+            exp2((settings.colour as f64 - 50.0) / 25.0)
+        };
+        let (low, high) = (low * shift, high * shift);
         let alpha =
             |hz: f64| exp(-std::f64::consts::TAU * hz.min(rate as f64 * 0.45) / rate as f64);
         let tone = samples(settings.tone_ms);
         let noise = samples(settings.noise_ms);
         let click = samples(3).max(1);
         let offsets = [0, samples(10), samples(20), samples(30)];
-        let tone_end = if settings.noise_percent < 100 && settings.kind != DrumKind::Clap {
+        let tone_end = if settings.noise_percent < 100 && !settings.kind.toneless() {
             tone
         } else {
             0
@@ -187,6 +257,11 @@ impl DrumPlan {
             attack: samples(1).max(1),
             click,
             burst: samples(8).max(1),
+            noise_attack: if settings.kind == DrumKind::Shaker {
+                samples(12).max(1)
+            } else {
+                samples(1).max(1)
+            },
             offsets,
             low: alpha(low),
             high: alpha(high),
@@ -207,6 +282,9 @@ pub(super) struct DrumVoice {
     low: f64,
     high: f64,
     transpose: f64,
+    /// The digital kit's held 8-bit value and hold phase.
+    held: f64,
+    hold: f64,
 }
 impl DrumVoice {
     pub(super) fn new(aliasing: Aliasing) -> Self {
@@ -221,6 +299,8 @@ impl DrumVoice {
             low: 0.0,
             high: 0.0,
             transpose: 1.0,
+            held: 0.0,
+            hold: 1.0,
         }
     }
     pub(super) fn trigger(&mut self, plan: &DrumPlan, transpose: f64) {
@@ -257,10 +337,7 @@ impl DrumVoice {
             self.noise_phase += (d.pitch_hz as f64 * 8.0 / plan.rate as f64).min(1.0);
             if self.noise_phase >= 1.0 {
                 self.noise_phase -= 1.0;
-                let tap = if matches!(
-                    d.kind,
-                    DrumKind::ClosedHat | DrumKind::OpenHat | DrumKind::Crash
-                ) {
+                let tap = if d.kind.metallic() || d.kind == DrumKind::Shaker {
                     6
                 } else {
                     1
@@ -279,8 +356,20 @@ impl DrumVoice {
         self.high = self.low * (1.0 - plan.high) + self.high * plan.high;
         let noise = self.low - self.high;
         let tone = match d.kind {
-            DrumKind::Clap => 0.0,
-            DrumKind::ClosedHat | DrumKind::OpenHat | DrumKind::Crash => {
+            DrumKind::Clap | DrumKind::Shaker => 0.0,
+            DrumKind::Cowbell => {
+                // Two square partials a fifth apart, about 540 and 800 Hz.
+                let mut sum = 0.0;
+                for (phase, ratio) in self.phases.iter_mut().zip([1.0, 1.48]) {
+                    sum += if *phase < 0.5 { 1.0 } else { -1.0 };
+                    advance(
+                        phase,
+                        (hz * ratio).min(plan.rate as f64 * 0.45) / plan.rate as f64,
+                    );
+                }
+                sum / 2.0
+            }
+            DrumKind::ClosedHat | DrumKind::OpenHat | DrumKind::Crash | DrumKind::Ride => {
                 let mut sum = 0.0;
                 for (phase, ratio) in self
                     .phases
@@ -301,15 +390,27 @@ impl DrumVoice {
             _ => {
                 let fundamental = sin_turns(self.phases[0]);
                 advance(&mut self.phases[0], hz / plan.rate as f64);
-                if d.kind == DrumKind::Snare {
-                    let overtone = sin_turns(self.phases[1]);
-                    advance(
-                        &mut self.phases[1],
-                        (hz * 1.5).min(plan.rate as f64 * 0.45) / plan.rate as f64,
-                    );
-                    (fundamental + overtone * 0.35) / 1.35
+                let tone = match d.kind {
+                    DrumKind::Snare | DrumKind::Rimshot => {
+                        let (ratio, weight) = if d.kind == DrumKind::Snare {
+                            (1.5, 0.35)
+                        } else {
+                            (2.36, 0.6)
+                        };
+                        let overtone = sin_turns(self.phases[1]);
+                        advance(
+                            &mut self.phases[1],
+                            (hz * ratio).min(plan.rate as f64 * 0.45) / plan.rate as f64,
+                        );
+                        (fundamental + overtone * weight) / (1.0 + weight)
+                    }
+                    _ => fundamental,
+                };
+                if d.kit == DrumKit::Analog {
+                    // A soft cubic saturation, unity at full scale.
+                    tone * (1.5 - 0.5 * tone * tone)
                 } else {
-                    fundamental
+                    tone
                 }
             }
         };
@@ -326,15 +427,32 @@ impl DrumVoice {
             }
             bursts
         } else {
-            envelope(elapsed, plan.noise, plan.attack)
+            envelope(elapsed, plan.noise, plan.noise_attack)
         };
         let click_env = envelope(elapsed, plan.click, 1);
         let blend = d.noise_percent as f64 / 100.0;
-        tone * tone_env * (1.0 - blend)
+        let value = tone * tone_env * (1.0 - blend)
             + noise * noise_env * blend
-            + noise * click_env * d.click_percent as f64 / 100.0
+            + noise * click_env * d.click_percent as f64 / 100.0;
+        if d.kit != DrumKit::Digital {
+            return value;
+        }
+        // Sample-and-hold at 25 kHz (every frame at lower rates), quantized
+        // to 8 bits, rounding to the nearest of 256 levels.
+        if self.hold >= 1.0 {
+            self.hold -= self.hold.floor();
+            self.held = (value.clamp(-1.0, 1.0) * 128.0)
+                .round()
+                .clamp(-128.0, 127.0)
+                / 128.0;
+        }
+        self.hold += (DIGITAL_HZ / plan.rate as f64).min(1.0);
+        self.held
     }
 }
+/// The digital kit's hold rate.
+const DIGITAL_HZ: f64 = 25_000.0;
+
 fn envelope(age: u64, length: u64, attack: u64) -> f64 {
     if age >= length {
         return 0.0;

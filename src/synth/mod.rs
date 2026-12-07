@@ -69,21 +69,26 @@
 //! | `vibrato` | `depth,period[,delay]`: cents (≤ 1200), milliseconds, milliseconds | none |
 //! | `arpeggio` | Up to 16 semitone offsets, cycled from each note's start, such as `0,4,7` | none |
 //! | `arpeggio-step` | Milliseconds per arpeggio step | `16` |
-//! | `drum` | `kick`, `snare`, `closed-hat`, `open-hat`, `tom`, `clap`, `crash` | none |
-//! | `kit` | `chiptune` or `electronic`; requires `drum` | `electronic` |
+//! | `drum` | `kick`, `snare`, `closed-hat`, `open-hat`, `low-tom`, `tom`, `high-tom`, `clap`, `crash`, `ride`, `rimshot`, `cowbell`, `clave`, `shaker` | none |
+//! | `kit` | `chiptune`, `electronic`, `analog` or `digital`; requires `drum` | `electronic` |
 //! | `drum-pitch` | Base Hz at C4, 20..=20000 | preset |
 //! | `drum-tone` / `drum-noise` | Independent finite envelope lengths, 0..=10000 ms | preset |
 //! | `drum-sweep` | Initial cents above the base (0..=4800), sweep milliseconds (0..=1000) | preset |
 //! | `drum-mix` | Noise percentage, 0..=100; tone uses the complement | preset |
 //! | `drum-click` | Separate 3 ms noise transient level, 0..=100 percent | preset |
 //! | `drum-seed` | Fixed noise seed, 0..=4294967295 | `1` |
+//! | `drum-colour` | Noise colour, 0..=100: the noise band two octaves down at 0, up at 100 | `50` |
 //! | `pluck` | `on` selects a plucked string; see [Plucked strings](#plucked-strings) | none |
 //!
 //! Drums allow `volume`, `kit` and `drum-*` keys; melodic waveform, ADSR and modulation
 //! keys are rejected. Notes transpose pitched components relative to C4. Chiptune
 //! kick/tom/snare use triangle tones and clocked 15-bit noise; electronic tones use
 //! sines and filtered noise, with a six-oscillator metal bank for hats/cymbals.
-//! These are synthetic characters, not emulations of a particular console.
+//! The analog kit deepens and lengthens kicks and toms and softly saturates its
+//! tones; the digital kit holds the electronic sounds at 25 kHz and quantizes
+//! them to 8 bits (#131; see `docs/drum-kits.md`).
+//! These are synthetic characters, not emulations of a particular console or
+//! drum machine.
 //!
 //! ## Multi-stage envelopes
 //!
