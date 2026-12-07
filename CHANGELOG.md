@@ -55,7 +55,7 @@
 ### Added
 
 - Drum-machine kits and pieces (#131): `kit=analog` (deeper kick and toms,
-  softly saturated tones, a more metallic bank) and `kit=digital` (held at
+  softly saturated sine tones, hats leaning on the metal bank) and `kit=digital` (held at
   25 kHz and quantized to 8 bits), and the pieces `low-tom`, `high-tom`,
   `rimshot`, `cowbell`, `clave`, `ride` and `shaker`. `drum-colour` (0..=100,
   typed `Drum::colour`) moves the noise band two octaves either way. Existing
