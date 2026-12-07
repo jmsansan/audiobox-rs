@@ -4,6 +4,12 @@
 
 ### Changed
 
+- `synth::DrumKit` has two new variants, `Analog` and `Digital`;
+  `synth::DrumKind` seven, `LowTom`, `HighTom`, `Rimshot`, `Cowbell`, `Clave`,
+  `Ride` and `Shaker`; and `synth::Drum` a new field, `colour` (#131).
+  Exhaustive matches need the variants, and struct literals the field or
+  `..Drum::new(kind, kit)`.
+
 - `synth::Instrument` has a new public field, `strings` (#132); struct literals
   need it, or `..Instrument::default()`.
 
@@ -47,6 +53,14 @@
   `..Instrument::default()`.
 
 ### Added
+
+- Drum-machine kits and pieces (#131): `kit=analog` (deeper kick and toms,
+  softly saturated sine tones, hats leaning on the metal bank) and `kit=digital` (held at
+  25 kHz and quantized to 8 bits), and the pieces `low-tom`, `high-tom`,
+  `rimshot`, `cowbell`, `clave`, `ride` and `shaker`. `drum-colour` (0..=100,
+  typed `Drum::colour`) moves the noise band two octaves either way. Existing
+  kits and pieces render the same bytes. `docs/drum-kits.md` lists every kit,
+  piece and control; `examples/drum_machines.rs` renders a groove per kit.
 
 - A string-machine voice (#132): `strings=CELLO,VIOLA,VIOLIN` replaces a
   synthwave voice's first oscillator with phase-locked 16-, 8- and 4-foot saw

@@ -203,3 +203,7 @@ required-features = ["synth"]
 [[example]]
 name = "string_machine"
 required-features = ["synth"]
+
+[[example]]
+name = "drum_machines"
+required-features = ["synth"]
