@@ -87,6 +87,8 @@ mod flac;
 mod formats;
 #[cfg(feature = "mixer")]
 mod identity;
+#[cfg(any(feature = "synth", feature = "mixer"))]
+mod interp;
 mod io;
 mod math;
 pub mod metadata;

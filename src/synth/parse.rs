@@ -9,6 +9,7 @@ use super::wave::{Duty, NoiseMode, Waveform};
 use crate::{Error, ErrorCode};
 mod chip;
 mod fm;
+mod sampler;
 mod synthwave;
 pub(super) use fm::parse_patch as parse_fm_patch;
 
@@ -926,7 +927,17 @@ fn body_entry(bodies: &mut Vec<Body>, name: String, pos: Pos) -> &mut Body {
     &mut bodies[index]
 }
 
-pub(super) fn parse(text: &str, limits: &ScoreLimits) -> Parsed<Score> {
+/// A multi-line instrument block being read.
+enum Block {
+    Fm(Box<fm::Block>),
+    Sampler(sampler::Block),
+}
+
+pub(super) fn parse(
+    text: &str,
+    limits: &ScoreLimits,
+    samples: &super::SampleBank,
+) -> Parsed<Score> {
     let start = Pos { line: 1, column: 1 };
     if text.len() > limits.max_text_bytes {
         return Err(start.error(
@@ -938,27 +949,50 @@ pub(super) fn parse(text: &str, limits: &ScoreLimits) -> Parsed<Score> {
     let mut instruments = Vec::new();
     let mut patterns: Vec<Body> = Vec::new();
     let mut channels: Vec<Body> = Vec::new();
-    let mut block: Option<(fm::Block, Pos)> = None;
+    let mut block: Option<(Block, Pos)> = None;
     for (index, raw) in text.lines().enumerate() {
         let content = raw.split(';').next().unwrap_or("");
         let mut cursor = Cursor::new(content, index + 1, 1);
         let (pos, keyword) = cursor.word();
         if let Some((open, _)) = &mut block {
-            if !keyword.is_empty() && open.line(keyword, pos, &mut cursor)? {
-                let (open, start) = block.take().expect("open block");
-                let patch = open.finish()?;
-                let instrument = Instrument {
-                    volume: patch.volume,
-                    ..Instrument::fm(patch.voice)
+            let ended = !keyword.is_empty()
+                && match open {
+                    Block::Fm(open) => open.line(keyword, pos, &mut cursor)?,
+                    Block::Sampler(open) => open.line(keyword, pos, &mut cursor, samples)?,
                 };
-                instruments.push((patch.name, instrument, start));
+            if ended {
+                let (open, start) = block.take().expect("open block");
+                match open {
+                    Block::Fm(open) => {
+                        let patch = open.finish()?;
+                        let instrument = Instrument {
+                            volume: patch.volume,
+                            ..Instrument::fm(patch.voice)
+                        };
+                        instruments.push((patch.name, instrument, start));
+                    }
+                    Block::Sampler(open) => {
+                        let (name, instrument) = open.finish()?;
+                        instruments.push((name, instrument, start));
+                    }
+                }
             }
             continue;
         }
         match keyword {
             "" => continue,
             "fm" => {
-                block = Some((fm::Block::header(pos, &mut cursor)?, pos));
+                block = Some((
+                    Block::Fm(Box::new(fm::Block::header(pos, &mut cursor)?)),
+                    pos,
+                ));
+                continue;
+            }
+            "sampler" => {
+                block = Some((
+                    Block::Sampler(sampler::Block::header(pos, &mut cursor)?),
+                    pos,
+                ));
                 continue;
             }
             "tempo" | "ticks" => {
@@ -1004,7 +1038,10 @@ pub(super) fn parse(text: &str, limits: &ScoreLimits) -> Parsed<Score> {
         }
     }
     if let Some((open, _)) = &block {
-        return Err(open.unclosed());
+        return Err(match open {
+            Block::Fm(open) => open.unclosed(),
+            Block::Sampler(open) => open.unclosed(),
+        });
     }
     let mut score = Score::with_limits(tempo.unwrap_or(120), ticks.unwrap_or(48), limits.clone())
         .map_err(|e| start.wrap(e))?;

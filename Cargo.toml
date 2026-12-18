@@ -97,6 +97,10 @@ name = "drum_kits"
 required-features = ["synth"]
 
 [[example]]
+name = "sampler"
+required-features = ["synth"]
+
+[[example]]
 name = "tracker_instruments"
 required-features = ["synth"]
 

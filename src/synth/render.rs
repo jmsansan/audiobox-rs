@@ -7,11 +7,17 @@ use super::drum::{DrumPlan, DrumVoice};
 use super::fm::{FmPlan, FmVoice};
 use super::pluck::{Pluck, PluckPlan, PluckVoice};
 use super::prepared::{BeatClock, FrameScore, TempoMap};
+use super::sampler::{SamplerPlan, SamplerVoice};
 use super::score::{Instrument, Score};
 use super::synthwave::{WidePlan, WideVoice};
 use super::wave::{Aliasing, Duty, Oscillator, Waveform};
+use crate::interp::SincBank;
 use crate::math::cents_to_hz;
 use crate::{Audio, Error, Limits, Result};
+use std::sync::Arc;
+
+/// `Event::zone` of a note that no sampler zone plays.
+const NO_ZONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
@@ -104,6 +110,7 @@ struct Plan {
     drum: Option<DrumPlan>,
     fm: Option<FmPlan>,
     pluck: Option<PluckPlan>,
+    sampler: Option<SamplerPlan>,
     waveform: Waveform,
     attack: u64,
     decay: u64,
@@ -121,6 +128,13 @@ struct Plan {
 impl Plan {
     fn control_base(&self, parameter: ControlParameter) -> Option<f64> {
         use ControlParameter::*;
+        if let Some(sampler) = &self.sampler {
+            return match parameter {
+                Expression => Some(1.0),
+                Pan => Some(sampler.pan),
+                _ => None,
+            };
+        }
         if let Some(pluck) = &self.pluck {
             return match parameter {
                 Expression => Some(1.0),
@@ -173,7 +187,15 @@ impl Plan {
             }
         }
     }
-    fn new(instrument: &Instrument, rate: u32, tempo: u16, ticks: u16) -> Self {
+    /// `bank` holds the interpolation tables that sampler instruments share; it is
+    /// `Some` whenever the instrument is a sampler.
+    fn new(
+        instrument: &Instrument,
+        rate: u32,
+        tempo: u16,
+        ticks: u16,
+        bank: Option<&Arc<SincBank>>,
+    ) -> Self {
         let samples = |ms: u32| (ms as u64 * rate as u64 + 500) / 1000;
         let step = |ms: u32| samples(ms).max(1);
         let e = instrument.envelope;
@@ -192,10 +214,16 @@ impl Plan {
                         instrument.strings,
                     )
                 }),
-            voices: match (instrument.synthwave, &instrument.fm, instrument.pluck) {
+            voices: match (
+                instrument.synthwave,
+                &instrument.fm,
+                instrument.pluck,
+                &instrument.sampler,
+            ) {
+                (.., Some(s)) => s.voices as usize,
                 (Some(s), ..) => s.voices as usize,
-                (_, Some(f), _) => f.voices as usize,
-                (.., Some(p)) => p.voices as usize,
+                (_, Some(f), ..) => f.voices as usize,
+                (_, _, Some(p), _) => p.voices as usize,
                 _ => 0,
             },
             chip: instrument
@@ -205,6 +233,10 @@ impl Plan {
             drum: instrument.drum.map(|d| DrumPlan::new(d, rate)),
             fm: instrument.fm.map(|f| FmPlan::new(f, rate, tempo)),
             pluck: instrument.pluck.map(|p| PluckPlan::new(p, rate)),
+            sampler: instrument.sampler.as_ref().map(|s| {
+                let bank = bank.expect("sampler plans get the shared tables");
+                SamplerPlan::new(s, rate, Arc::clone(bank))
+            }),
             waveform: instrument.waveform,
             attack: samples(e.attack_ms),
             decay: samples(e.decay_ms),
@@ -284,6 +316,38 @@ struct Event {
     /// Channel volume alone: FM takes velocity through its operators.
     volume: f64,
     velocity: u8,
+    /// The sampler zone the note plays, chosen before rendering, or [`NO_ZONE`].
+    zone: u16,
+}
+
+/// The interpolation tables that the sampler instruments of a synth share, built
+/// once when any instrument is a sampler.
+fn sinc_bank<'a>(mut instruments: impl Iterator<Item = &'a Instrument>) -> Option<Arc<SincBank>> {
+    instruments
+        .any(|i| i.sampler.is_some())
+        .then(|| Arc::new(SincBank::new()))
+}
+
+/// Chooses the sampler zone of every note of a track, in order, so round robin
+/// counts and seeded draws are fixed before rendering. Returns the frames the
+/// longest one-shot note sounds, which can outlast its gate.
+fn assign_zones(events: &mut [Event], plans: &[Plan], track: usize) -> u64 {
+    let mut counters: Vec<Vec<u32>> = vec![Vec::new(); plans.len()];
+    let mut longest = 0;
+    for event in events.iter_mut() {
+        if let Some(sampler) = &plans[event.instrument].sampler {
+            let counters = &mut counters[event.instrument];
+            counters.resize(sampler.zones.len(), 0);
+            let midi = (event.cents / 100.0).round() as i64 + 69;
+            event.zone = sampler
+                .select(midi as u8, event.velocity, track, event.note, counters)
+                .unwrap_or(NO_ZONE);
+            if sampler.one_shot && event.zone != NO_ZONE {
+                longest = longest.max(sampler.sound_frames(event.zone, event.cents));
+            }
+        }
+    }
+    longest
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -308,6 +372,8 @@ struct Voice {
     fming: bool,
     pluck: PluckVoice,
     plucking: bool,
+    sampler: SamplerVoice,
+    sampling: bool,
     oscillator: Oscillator,
     event: Option<Event>,
     held: bool,
@@ -331,6 +397,8 @@ impl Voice {
             fming: false,
             pluck: PluckVoice::default(),
             plucking: false,
+            sampler: SamplerVoice::default(),
+            sampling: false,
             oscillator: Oscillator::new(aliasing),
             event: None,
             held: false,
@@ -372,6 +440,11 @@ impl Voice {
         }
         let was_fm = std::mem::replace(&mut self.fming, plan.fm.is_some());
         let was_pluck = std::mem::replace(&mut self.plucking, plan.pluck.is_some());
+        self.sampling = plan.sampler.is_some();
+        if let Some(sampler) = &plan.sampler {
+            // The envelope below starts from silence: a pooled voice always does.
+            self.sampler.trigger(sampler, event.zone, event.cents);
+        }
         if let Some(pluck) = &plan.pluck {
             self.pluck.trigger(
                 pluck,
@@ -449,6 +522,15 @@ impl Voice {
             return;
         }
         if self.drumming {
+            return;
+        }
+        // A one-shot sampler note plays its zone to the end.
+        if self.sampling
+            && self
+                .event
+                .and_then(|e| plans[e.instrument].sampler.as_ref())
+                .is_some_and(|s| s.one_shot)
+        {
             return;
         }
         if self.stage != Stage::Idle {
@@ -584,6 +666,8 @@ impl Voice {
             fming,
             pluck,
             plucking,
+            sampler,
+            sampling,
             oscillator,
             event,
             held,
@@ -604,6 +688,8 @@ impl Voice {
         self.fming = *fming;
         self.pluck.copy_from(pluck);
         self.plucking = *plucking;
+        self.sampler = *sampler;
+        self.sampling = *sampling;
         self.oscillator = oscillator.clone();
         self.event = *event;
         self.held = *held;
@@ -657,6 +743,35 @@ impl Voice {
                 .fm
                 .sample(fm, clock, musical, controls)
                 .map(|side| side * gain);
+        }
+        if let Some(sampler) = &plan.sampler {
+            if self.stage == Stage::Idle {
+                self.level = 0.0;
+                return [0.0; 2];
+            }
+            let level = self.envelope(plan);
+            let Some([l, r]) = self.sampler.next(sampler) else {
+                // The zone ended: the voice is free, and its next note attacks
+                // from silence.
+                self.stage = Stage::Idle;
+                self.level = 0.0;
+                return [0.0; 2];
+            };
+            let zone = &sampler.zones[self.sampler.zone()];
+            let expression = controls
+                .and_then(|c| c.get(ControlParameter::Expression))
+                .unwrap_or(1.0);
+            let pan = (controls
+                .and_then(|c| c.get(ControlParameter::Pan))
+                .unwrap_or(sampler.pan)
+                + zone.pan)
+                .clamp(-1.0, 1.0);
+            let gain = level * event.amplitude * plan.volume * zone.gain * expression;
+            self.elapsed += 1;
+            return [
+                l * gain * (1.0 - pan.max(0.0)),
+                r * gain * (1.0 + pan.min(0.0)),
+            ];
         }
         let Some(wide) = &plan.wide else {
             let sample = self.sample(plans, rate, musical, controls);
@@ -734,6 +849,26 @@ struct Track {
 }
 impl Track {
     fn trigger(&mut self, event: Event, plans: &[Plan], clock: u64) {
+        if let Some(sampler) = &plans[event.instrument].sampler {
+            // A note outside every zone is silent and takes no voice.
+            if event.zone == NO_ZONE {
+                return;
+            }
+            let cut = sampler.zones[event.zone as usize].cut;
+            if cut > 0 {
+                for voice in &mut self.poly {
+                    if !voice.sampling || !voice.active() {
+                        continue;
+                    }
+                    let plan = voice
+                        .event
+                        .and_then(|e| plans[e.instrument].sampler.as_ref());
+                    if let Some(s) = plan.filter(|s| s.zones[voice.sampler.zone()].cut == cut) {
+                        voice.sampler.choke(s);
+                    }
+                }
+            }
+        }
         let limit = plans[event.instrument].voices;
         if limit > 0 {
             if self.voice.held {
@@ -745,6 +880,7 @@ impl Track {
                 voice.level = 0.0;
                 voice.fming = false;
                 voice.plucking = false;
+                voice.sampling = false;
                 voice.pluck.clear();
             }
             let voices = &mut self.poly[..limit];
@@ -843,10 +979,19 @@ impl Synth {
             (tick as u128 * sample_rate as u128 * 60
                 / (score.tempo() as u128 * score.ticks_per_quarter() as u128)) as u64
         };
+        let bank = sinc_bank(score.instruments().iter().map(|(_, i)| i));
         let plans: Vec<Plan> = score
             .instruments()
             .iter()
-            .map(|(_, i)| Plan::new(i, sample_rate, score.tempo(), score.ticks_per_quarter()))
+            .map(|(_, i)| {
+                Plan::new(
+                    i,
+                    sample_rate,
+                    score.tempo(),
+                    score.ticks_per_quarter(),
+                    bank.as_ref(),
+                )
+            })
             .collect();
         let song_end = to_samples(score.length_ticks());
         let loop_start = to_samples(score.loop_tick().unwrap_or(0));
@@ -855,11 +1000,13 @@ impl Synth {
                 "Cannot loop forever over an empty loop section",
             ));
         }
+        let mut sounding = 0;
         let tracks = score
             .channels()
             .iter()
-            .map(|channel| {
-                let events: Vec<Event> = channel
+            .enumerate()
+            .map(|(track, channel)| {
+                let mut events: Vec<Event> = channel
                     .notes()
                     .iter()
                     .enumerate()
@@ -879,9 +1026,11 @@ impl Synth {
                             },
                             volume: n.volume as f64 / 15.0,
                             velocity: n.velocity,
+                            zone: NO_ZONE,
                         }
                     })
                     .collect();
+                sounding = sounding.max(assign_zones(&mut events, &plans, track));
                 let loop_next = events.partition_point(|e| e.on < loop_start);
                 let loop_carry = loop_next
                     .checked_sub(1)
@@ -937,7 +1086,12 @@ impl Synth {
             channels,
             aliasing: options.aliasing,
             gain: options.gain as f64,
-            max_release: plans.iter().map(Plan::tail).max().unwrap_or(0),
+            max_release: plans
+                .iter()
+                .map(Plan::tail)
+                .max()
+                .unwrap_or(0)
+                .max(sounding),
             plans,
             tracks,
             song_end,
@@ -1006,16 +1160,19 @@ impl Synth {
         let rate = map.sample_rate();
         // The prepared musical clock replaces every tempo-dependent calculation;
         // these legacy plan fields are used only by the unchanged Score path.
+        let bank = sinc_bank(score.instruments.iter());
         let plans: Vec<_> = score
             .instruments
             .iter()
-            .map(|i| Plan::new(i, rate, 120, map.ticks_per_quarter()))
+            .map(|i| Plan::new(i, rate, 120, map.ticks_per_quarter(), bank.as_ref()))
             .collect();
+        let mut sounding = 0;
         let tracks = score
             .tracks
             .iter()
-            .map(|notes| {
-                let events: Vec<_> = notes
+            .enumerate()
+            .map(|(track, notes)| {
+                let mut events: Vec<_> = notes
                     .iter()
                     .enumerate()
                     .map(|(note, n)| Event {
@@ -1031,8 +1188,10 @@ impl Synth {
                         },
                         volume: n.volume as f64 / 15.0,
                         velocity: n.velocity,
+                        zone: NO_ZONE,
                     })
                     .collect();
+                sounding = sounding.max(assign_zones(&mut events, &plans, track));
                 let count = events
                     .iter()
                     .map(|e| plans[e.instrument].voices)
@@ -1056,7 +1215,12 @@ impl Synth {
             channels,
             aliasing: options.aliasing,
             gain: options.gain as f64,
-            max_release: plans.iter().map(Plan::tail).max().unwrap_or(0),
+            max_release: plans
+                .iter()
+                .map(Plan::tail)
+                .max()
+                .unwrap_or(0)
+                .max(sounding),
             plans,
             tracks,
             song_end: score.end_frame,

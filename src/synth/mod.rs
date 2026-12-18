@@ -5,6 +5,7 @@
 //! [`Envelope`], a volume, and slide, vibrato, arpeggio and duty-sweep effects.
 //! Render it offline with [`Score::render`], or chunk by chunk with [`Synth`].
 //! [`Instrument::drum`] selects finite synthesized percussion in two [`DrumKit`]s.
+//! [`Instrument::sampler`] plays recordings mapped across keys and velocities.
 //! [`Instrument::synthwave`] adds bounded polyphony, unison, stereo spread, resonant
 //! filters, LFOs and glide. [`Synth::new_stereo`] / [`Score::render_stereo`] preserve
 //! stereo; existing constructors remain mono and legacy instruments retain their bits.
@@ -46,6 +47,8 @@
 //! | `tempo 150` | Quarter notes per minute, 1..=999. Default 120. Once per score. |
 //! | `ticks 48` | Time base: ticks per quarter note, 1..=960. Default 48. Once per score. |
 //! | `instrument NAME key=value ...` | Defines an instrument. Keys are listed below. |
+//! | `fm NAME ...` … `end` | Defines an [FM instrument](#fm-instruments) over several lines. |
+//! | `sampler NAME ...` … `end` | Defines a [sampler](#sampler-instruments) over several lines. |
 //! | `pattern NAME = ...` | Defines a named pattern of commands. |
 //! | `channel NAME = ...` | Appends commands to a channel. Channels are created in order of first appearance. |
 //!
@@ -391,6 +394,82 @@
 //! # Ok::<(), audiobox::Error>(())
 //! ```
 //!
+//! ## Sampler instruments
+//!
+//! A multi-line `sampler NAME` … `end` block plays recordings ([`Sampler`]): one
+//! `zone` line per recording, naming a [`SampleData`] of the [`SampleBank`] given
+//! to [`Score::parse_with`]. A note plays one zone: among the zones whose keys and
+//! velocities hold it, the first, or one chosen by `round-robin`. Overlapping zones
+//! are alternatives, not layers. A note outside every zone is silent.
+//! `docs/sampler.md` describes mapping a multisample set.
+//!
+//! | Key on the `sampler` line | Value | Default |
+//! | --- | --- | --- |
+//! | `voices` | Voices sounding at once on a channel, 1..=32 | `8` |
+//! | `volume` | 0..=15 | `15` |
+//! | `pan` | -100..=100 percent | `0` |
+//! | `adsr` / `release` | As for instruments | `0,0,100,30` |
+//! | `one-shot` | `on` ignores note-offs: every note plays its zone to the end, as a drum hit | `off` |
+//! | `round-robin` | `off` plays the first matching zone; `cycle` the matching zones in turn on each channel; `random` a draw from `seed`, the channel and the note's index | `off` |
+//! | `seed` | 0..=4294967295 | `1` |
+//!
+//! | Key on a `zone` line | Value | Default |
+//! | --- | --- | --- |
+//! | `sample` | A name in the bank; required | |
+//! | `root` | The note the recording plays at its own pitch: `c4`, `f#2`, `eb3` or MIDI 0..=127 | `c4`, or the `key` |
+//! | `keys` / `key` | `LOW..HIGH` notes, or one note | every note |
+//! | `velocity` | `LOW..HIGH`, 0..=127 | `0..127` |
+//! | `tune` | -1200..=1200 cents; positive raises | `0` |
+//! | `gain` | -60..=24 dB, at most one decimal | `0` |
+//! | `pan` | -100..=100, added to the sampler's pan | `0` |
+//! | `start` / `end` | First frame played, and the frame after the last | whole sample |
+//! | `loop` | `START..END` frames repeated while the note sounds, END excluded | none |
+//! | `crossfade` | Frames before the loop's end blended with those before its start, equal-gain, 0..=65536; at most the loop's length and its start | `0` |
+//! | `cut` | Choke group, 1..=255: a note of the group fades the channel's sounding notes of the same group out over 5 ms, as a closed hat cuts an open one | none |
+//!
+//! - **Pitch.** A note plays its zone at 2^((note − root)/12 + tune/1200) times the
+//!   recording's speed, resampled to the output rate with the mixer's 16-tap
+//!   windowed-sinc filter. Playing exactly at the root and the recording's rate
+//!   reads the samples unchanged. Up to eight times the speed the filter attenuates
+//!   the partials that would alias; faster notes keep its 8× table and can alias.
+//!   Speeds stop at 64.
+//! - **Level.** Velocity, volume, the envelope and the controls
+//!   [`ControlParameter::Expression`] and [`ControlParameter::Pan`] act as on other
+//!   instruments; velocity also chooses among the zones. The zone's `gain` follows.
+//!   A stereo recording keeps its two sides; a mono one plays on both. Pan lowers
+//!   the opposite side only, so a centred stereo recording plays as recorded.
+//! - **End.** A zone without a loop ends at its `end`, even while the note is held.
+//!   A loop repeats through the release, and the interpolation filter reads across
+//!   its jump. Unless the waveform runs on smoothly from the loop's end into its
+//!   start, the jump clicks; a `crossfade` blends the frames before the end into
+//!   those before the start and hides the seam. One-shot samplers take no loops.
+//! - **Voices.** Notes take voices as synthwave notes do; a note beyond `voices` takes
+//!   a sounding voice and cuts it. Notes of several samplers on one channel share
+//!   its choke groups.
+//! - **Memory and determinism.** Zones share the bank's audio. Crossfades are mixed
+//!   and the interpolation tables built when the synth is prepared, so `fill` and
+//!   `reset` allocate nothing. Zones are chosen before rendering: the same score
+//!   gives the same samples, in one pass or in chunks, on every platform.
+//!
+//! ```
+//! use audiobox::Audio;
+//! use audiobox::synth::{SampleBank, SampleData, Score, ScoreLimits};
+//! // One second of a 220 Hz tone stands in for a recording.
+//! let tone: Vec<f32> = (0..48_000)
+//!     .map(|i| (i as f32 * 220.0 / 48_000.0 * std::f32::consts::TAU).sin() * 0.5)
+//!     .collect();
+//! let mut samples = SampleBank::new();
+//! samples.insert("tone-a3", SampleData::new(&Audio::new(vec![tone], 48_000)?)?)?;
+//! let score = Score::parse_with("tempo 100
+//! sampler keys voices=4 adsr=5,0,100,200
+//!   zone sample=tone-a3 root=a3 keys=c2..b4 loop=12000..36000 crossfade=2400
+//! end
+//! channel chords=@keys l2 o3 {c e g} {d f a}", &ScoreLimits::default(), &samples)?;
+//! let stereo = score.render_stereo(48_000)?;
+//! assert_eq!(stereo.channels(), 2);
+//! # Ok::<(), audiobox::Error>(())
+//! ```
+//!
 //! ## Commands
 //!
 //! Commands are written one after another; spaces between them are optional.
@@ -508,6 +587,12 @@ pub use strings::StringMachine;
 mod parse;
 mod pluck;
 pub use pluck::Pluck;
+mod sampler;
+pub use sampler::{
+    CHOKE_MS, MAX_BANK_SAMPLES, MAX_LOOP_CROSSFADE, MAX_SAMPLE_BANK_FRAMES, MAX_SAMPLE_FRAMES,
+    MAX_SAMPLE_NAME_BYTES, MAX_SAMPLER_VOICES, MAX_SAMPLER_ZONES, RoundRobin, SampleBank,
+    SampleData, SampleLoop, Sampler, SamplerZone,
+};
 mod prepared;
 pub use prepared::{FrameNote, FrameScore, MAX_TEMPO_CHANGES, TempoChange, TempoMap};
 mod render;
@@ -531,10 +616,19 @@ pub use wave::{Aliasing, Duty, Lfsr, NoiseMode, Oscillator, Waveform};
 impl Score {
     /// Parses score text with the default [`ScoreLimits`].
     pub fn parse(text: &str) -> Result<Score, ParseError> {
-        parse::parse(text, &ScoreLimits::default())
+        parse::parse(text, &ScoreLimits::default(), &SampleBank::new())
     }
     pub fn parse_with_limits(text: &str, limits: &ScoreLimits) -> Result<Score, ParseError> {
-        parse::parse(text, limits)
+        parse::parse(text, limits, &SampleBank::new())
+    }
+    /// Parses score text whose `sampler` blocks name samples of `samples`. The
+    /// zones share the bank's audio; nothing is copied.
+    pub fn parse_with(
+        text: &str,
+        limits: &ScoreLimits,
+        samples: &SampleBank,
+    ) -> Result<Score, ParseError> {
+        parse::parse(text, limits, samples)
     }
 }
 impl std::str::FromStr for Score {
