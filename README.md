@@ -739,6 +739,40 @@ converts DX7 single-voice and 32-voice files into patches (no patch data ships w
 the crate). Run
 `cargo run --example fm_voices --features synth` for four patches in a short piece.
 
+### Samplers
+
+A `sampler NAME` … `end` block plays recordings: each `zone` line maps one sample
+to a range of keys and velocities, with its root note, tuning, gain, pan, start and
+end, a sustain loop with an equal-power crossfade, and a choke group. Round robin
+cycles through alternative takes or draws them from a seed. Notes are resampled with
+the mixer's 16-tap windowed-sinc filter, and the audio comes from a `SampleBank` the
+caller fills, so the score names samples and the application decides where they come
+from. See [mapping a multisample set](docs/sampler.md), or run
+`cargo run --example sampler --features synth` for a short piece played from
+recordings that the synthesizer renders first.
+
+```rust
+use audiobox::synth::{SampleBank, SampleData, Score, ScoreLimits};
+
+fn kit(kick: &audiobox::Audio, open: &audiobox::Audio, closed: &audiobox::Audio)
+    -> audiobox::Result<audiobox::Audio> {
+    let mut samples = SampleBank::new();
+    samples.insert("kick", SampleData::new(kick)?)?;
+    samples.insert("hat-open", SampleData::new(open)?)?;
+    samples.insert("hat-closed", SampleData::new(closed)?)?;
+    let score = Score::parse_with("
+        tempo 124
+        sampler drums one-shot=on
+          zone sample=kick key=c2
+          zone sample=hat-open key=a#2 cut=1
+          zone sample=hat-closed key=f#2 cut=1
+        end
+        channel beat = @drums l8 [o2 c o2 a# o2 f# o2 a#]4
+    ", &ScoreLimits::default(), &samples)?;
+    score.render_stereo(48_000)
+}
+```
+
 ### Score format
 
 One directive per line; `;` starts a comment.

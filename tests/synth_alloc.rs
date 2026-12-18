@@ -178,9 +178,49 @@ channel g=@wide l16 o2 {c e g} L @narrow c @wide {d f a} @narrow o1 e",
         },
     )
     .unwrap();
+    // Samplers share their recordings and tables, prepared before playback.
+    let mut samples = audiobox::synth::SampleBank::new();
+    let tone: Vec<f32> = (0..9000)
+        .map(|i| ((i % 90) as f32 / 45.0 - 1.0) * 0.4)
+        .collect();
+    let tone = audiobox::Audio::new(vec![tone.clone(), tone], 44_100).unwrap();
+    samples
+        .insert("tone", audiobox::synth::SampleData::new(&tone).unwrap())
+        .unwrap();
+    let hit = audiobox::Audio::new(vec![vec![0.3; 700]], 48_000).unwrap();
+    samples
+        .insert("hit", audiobox::synth::SampleData::new(&hit).unwrap())
+        .unwrap();
+    let sampler_score = Score::parse_with(
+        "tempo 240
+sampler keys voices=3 adsr=5,40,70,80
+  zone sample=tone root=e4 loop=2000..8000 crossfade=400
+end
+sampler kit one-shot=on round-robin=random seed=9
+  zone sample=hit key=c2 cut=1
+  zone sample=hit key=d2 tune=30 cut=1
+  zone sample=hit key=d2 gain=-3
+end
+channel k=@keys l16 {c e g} L [{c f a} {d f a} {e g b}]2
+channel d=@kit o2 l16 c L [c d c d d c]4",
+        &audiobox::synth::ScoreLimits::default(),
+        &samples,
+    )
+    .unwrap();
+    let mut sampler_synth = Synth::new_stereo(
+        &sampler_score,
+        48000,
+        &RenderOptions {
+            loops: None,
+            periodic_loops,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let mut buffer = vec![0.0f32; 480];
     COUNTING.set(true);
     for _ in 0..500 {
+        sampler_synth.fill(&mut buffer);
         pluck_synth.fill(&mut buffer);
         limits_synth.fill(&mut buffer);
         fm_synth.fill(&mut buffer);
@@ -189,6 +229,8 @@ channel g=@wide l16 o2 {c e g} L @narrow c @wide {d f a} @narrow o1 e",
         wide_synth.fill(&mut buffer);
         wide_mono.fill(&mut buffer);
     }
+    sampler_synth.reset();
+    sampler_synth.fill(&mut buffer);
     pluck_synth.reset();
     pluck_synth.fill(&mut buffer);
     limits_synth.reset();

@@ -6,17 +6,17 @@ use crate::synth::fm::{
     MAX_FM_UNISON_VOICES,
 };
 
-struct Pair<'a> {
-    key: &'a str,
-    pos: Pos,
-    value: &'a str,
-    value_pos: Pos,
+pub(super) struct Pair<'a> {
+    pub(super) key: &'a str,
+    pub(super) pos: Pos,
+    pub(super) value: &'a str,
+    pub(super) value_pos: Pos,
 }
 impl Pair<'_> {
-    fn int(&self, min: i64, max: i64) -> Parsed<i64> {
+    pub(super) fn int(&self, min: i64, max: i64) -> Parsed<i64> {
         int(self.key, self.value, self.value_pos, min, max)
     }
-    fn switch(&self) -> Parsed<bool> {
+    pub(super) fn switch(&self) -> Parsed<bool> {
         match self.value {
             "on" => Ok(true),
             "off" => Ok(false),
@@ -26,7 +26,7 @@ impl Pair<'_> {
         }
     }
     /// Comma-separated parts with the position of each.
-    fn parts(&self) -> Vec<(&str, Pos)> {
+    pub(super) fn parts(&self) -> Vec<(&str, Pos)> {
         let mut column = self.value_pos.column;
         self.value
             .split(',')
@@ -40,7 +40,7 @@ impl Pair<'_> {
             })
             .collect()
     }
-    fn list<const N: usize>(&self, min: i64, max: i64) -> Parsed<[i64; N]> {
+    pub(super) fn list<const N: usize>(&self, min: i64, max: i64) -> Parsed<[i64; N]> {
         let parts = self.parts();
         if parts.len() != N {
             return Err(self.value_pos.syntax(format!(
@@ -57,7 +57,7 @@ impl Pair<'_> {
     }
 }
 
-fn int(key: &str, value: &str, pos: Pos, min: i64, max: i64) -> Parsed<i64> {
+pub(super) fn int(key: &str, value: &str, pos: Pos, min: i64, max: i64) -> Parsed<i64> {
     let n: i64 = value
         .parse()
         .map_err(|_| pos.syntax(format!("{key} needs an integer, not {value}")))?;
@@ -67,7 +67,7 @@ fn int(key: &str, value: &str, pos: Pos, min: i64, max: i64) -> Parsed<i64> {
     Ok(n)
 }
 
-fn pairs<'a>(cursor: &mut Cursor<'a>) -> Parsed<Vec<Pair<'a>>> {
+pub(super) fn pairs<'a>(cursor: &mut Cursor<'a>) -> Parsed<Vec<Pair<'a>>> {
     let mut out: Vec<Pair> = Vec::new();
     loop {
         let (pos, word) = cursor.word();
@@ -136,7 +136,7 @@ fn frequency(pair: &Pair) -> Parsed<FmFrequency> {
     }
 }
 
-fn named<T: Copy>(names: &[(&str, T)], key: &str, value: &str, pos: Pos) -> Parsed<T> {
+pub(super) fn named<T: Copy>(names: &[(&str, T)], key: &str, value: &str, pos: Pos) -> Parsed<T> {
     names
         .iter()
         .find(|(name, _)| *name == value)
@@ -150,7 +150,7 @@ fn named<T: Copy>(names: &[(&str, T)], key: &str, value: &str, pos: Pos) -> Pars
         })
 }
 
-fn unknown(pair: &Pair, line: &str) -> super::ParseError {
+pub(super) fn unknown(pair: &Pair, line: &str) -> super::ParseError {
     pair.pos.syntax(format!("Unknown {line} key {}", pair.key))
 }
 
