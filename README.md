@@ -743,7 +743,7 @@ the crate). Run
 
 A `sampler NAME` … `end` block plays recordings: each `zone` line maps one sample
 to a range of keys and velocities, with its root note, tuning, gain, pan, start and
-end, a sustain loop with an equal-power crossfade, and a choke group. Round robin
+end, a sustain loop with an equal-gain crossfade, and a choke group. Round robin
 cycles through alternative takes or draws them from a seed. Notes are resampled with
 the mixer's 16-tap windowed-sinc filter, and the audio comes from a `SampleBank` the
 caller fills, so the score names samples and the application decides where they come

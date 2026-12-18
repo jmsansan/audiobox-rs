@@ -8,8 +8,8 @@ use crate::synth::sampler::{
 };
 use crate::synth::score::{Envelope, Instrument, Pitch};
 
-/// A key: a MIDI number, or a letter `a`..`g` with an optional `#` or `b` and an
-/// octave 0..=9, where `c4` is middle C (60).
+/// A key: a MIDI number, or a letter `a`..`g` with an optional `#`, `+` or `b` and an
+/// octave digit 0..=9, where `c4` is middle C (60).
 fn note(key: &str, value: &str, pos: Pos) -> Parsed<Pitch> {
     if let Ok(n) = value.parse::<u32>() {
         return u8::try_from(n)
@@ -19,7 +19,7 @@ fn note(key: &str, value: &str, pos: Pos) -> Parsed<Pitch> {
     }
     let bad = || {
         pos.syntax(format!(
-            "{key} takes a note such as c4, f#2 or eb3, or a MIDI number, not {value}"
+            "{key} takes a note such as c4, f#2, f+2 or eb3 in octaves 0..=9, or a MIDI number 0..=127 for lower notes, not {value}"
         ))
     };
     let mut chars = value.chars();
@@ -28,18 +28,19 @@ fn note(key: &str, value: &str, pos: Pos) -> Parsed<Pitch> {
         .filter(|c| ('a'..='g').contains(c))
         .ok_or_else(bad)?;
     let rest = chars.as_str();
-    let (accidental, octave) = if let Some(rest) = rest.strip_prefix('#') {
+    // `#` or `+` (as in the score's notes) raises a semitone, `b` lowers one. The
+    // octave is a single digit, so `f+2` cannot read as F with octave +2.
+    let (accidental, octave) = if let Some(rest) = rest.strip_prefix(['#', '+']) {
         (1, rest)
     } else if let Some(rest) = rest.strip_prefix('b').filter(|r| !r.is_empty()) {
         (-1, rest)
     } else {
         (0, rest)
     };
-    let octave = octave
-        .parse::<i8>()
-        .ok()
-        .filter(|o| (0..=9).contains(o))
-        .ok_or_else(bad)?;
+    let octave = match octave.as_bytes() {
+        [digit @ b'0'..=b'9'] => (digit - b'0') as i8,
+        _ => return Err(bad()),
+    };
     Pitch::from_name(letter, accidental, octave).map_err(|e| pos.wrap(e))
 }
 
@@ -204,6 +205,8 @@ impl Block {
         let mut keys = None;
         let mut loop_pos = None;
         let mut crossfade = None;
+        // Where the start, end, loop and crossfade values are written, for conflicts.
+        let (mut start_at, mut end_at, mut loop_at) = (None, None, None);
         for pair in &pairs {
             match pair.key {
                 "sample" => {}
@@ -224,8 +227,14 @@ impl Block {
                 "tune" => zone.tune_cents = pair.int(-1200, 1200)? as i16,
                 "gain" => zone.gain_tenths_db = tenths_db(pair)?,
                 "pan" => zone.pan = pair.int(-100, 100)? as i8,
-                "start" => zone.start = pair.int(0, u32::MAX as i64)? as u32,
-                "end" => zone.end = Some(pair.int(1, u32::MAX as i64)? as u32),
+                "start" => {
+                    zone.start = pair.int(0, u32::MAX as i64)? as u32;
+                    start_at = Some(pair.value_pos);
+                }
+                "end" => {
+                    zone.end = Some(pair.int(1, u32::MAX as i64)? as u32);
+                    end_at = Some(pair.value_pos);
+                }
                 "loop" => {
                     let (start, end) = range(pair, |v, p| int("loop", v, p, 0, u32::MAX as i64))?;
                     zone.sample_loop = Some(SampleLoop {
@@ -234,9 +243,14 @@ impl Block {
                         crossfade: 0,
                     });
                     loop_pos = Some(pair.pos);
+                    loop_at = Some(pair.value_pos);
                 }
                 "crossfade" => {
-                    crossfade = Some((pair.int(0, MAX_LOOP_CROSSFADE as i64)? as u32, pair.pos));
+                    crossfade = Some((
+                        pair.int(0, MAX_LOOP_CROSSFADE as i64)? as u32,
+                        pair.pos,
+                        pair.value_pos,
+                    ));
                 }
                 "cut" => zone.cut = pair.int(0, 255)? as u8,
                 _ => return Err(unknown(pair, "zone")),
@@ -262,7 +276,7 @@ impl Block {
             }
             (None, None) => zone.root = root.unwrap_or(Pitch::C4),
         }
-        if let Some((frames, at)) = crossfade {
+        if let Some((frames, at, _)) = crossfade {
             match &mut zone.sample_loop {
                 Some(l) => l.crossfade = frames,
                 None => return Err(at.syntax("crossfade needs a loop")),
@@ -272,6 +286,31 @@ impl Block {
             return Err(loop_pos.unwrap_or(at).invalid(
                 "A one-shot sampler plays each zone to its end, so its zones take no loops",
             ));
+        }
+        // Values that conflict with the sample or with each other point at the value.
+        let frames = zone.sample.frames() as u64;
+        if let (Some(end), Some(at)) = (zone.end, end_at) {
+            if u64::from(end) > frames {
+                return Err(at.invalid(format!("end is past the sample's {frames} frames")));
+            }
+        }
+        let end = zone.end.map_or(frames, u64::from);
+        if u64::from(zone.start) >= end {
+            return Err(start_at
+                .or(end_at)
+                .unwrap_or(pos)
+                .invalid("A zone's start must be before its end"));
+        }
+        if let Some(l) = zone.sample_loop {
+            if l.start < zone.start || l.start >= l.end || u64::from(l.end) > end {
+                return Err(loop_at.unwrap_or(pos).invalid(
+                    "A loop must lie within the zone's frames, its start before its end",
+                ));
+            }
+            if l.crossfade > l.end - l.start || l.crossfade > l.start {
+                let at = crossfade.map_or(pos, |(_, _, at)| at);
+                return Err(at.invalid("A loop's crossfade is at most its length and its start"));
+            }
         }
         zone.validate().map_err(|e| pos.wrap(e))?;
         self.sampler.zones.push(zone);

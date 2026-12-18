@@ -50,7 +50,7 @@ sampler piano voices=16 release=400
 end
 ```
 
-No note here moves more than three semitones. Notes outside every zone are silent,
+No note here moves more than five semitones from its root. Notes outside every zone are silent,
 so extend the outer zones to the range the music needs. Synthetic tones bear larger
 moves than voices and acoustic instruments.
 
@@ -69,8 +69,8 @@ Record the same note soft, medium and hard and give each layer a velocity range:
   zone sample=snare-hard  key=d2 velocity=100..127
 ```
 
-Velocity chooses the layer and also scales the level, linearly, as on every other
-instrument. A hard layer played at velocity 100 therefore sounds at about 80 % of its
+Velocity chooses the layer and also scales the level, linearly, as on waveform
+instruments. A hard layer played at velocity 100 therefore sounds at about 80 % of its
 recorded level. Balance the layers with `gain`, in decibels with one decimal, so the
 step from one layer to the next is one of timbre rather than of loudness.
 
@@ -109,8 +109,9 @@ the note is held longer.
 Choose a loop in the steady part of the sound, after the attack and before any fade.
 Unless the waveform runs on smoothly from the loop's end into its start, the jump
 clicks. `crossfade` blends the last frames before the end into the frames before the
-start with equal-power curves, which hides both clicks and slow changes of level or
-tone; 50 to 200 ms suits most sustained sounds. It needs as many frames before the
+start with equal-gain (linear) curves. A seam between matching material keeps its
+level exactly; material that differs dips by up to 3 dB halfway through the blend.
+50 to 200 ms suits most sustained sounds. It needs as many frames before the
 loop's start as it is long.
 
 ## One-shots and choke groups

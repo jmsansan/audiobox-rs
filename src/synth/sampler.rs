@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::score::Pitch;
 use crate::interp::{HALF, SincBank, TAPS};
-use crate::math::{exp2, sin_turns};
+use crate::math::exp2;
 use crate::{Audio, Error, Result};
 
 /// Frames one sample may hold: about 5.8 minutes at 48 kHz.
@@ -383,14 +383,15 @@ impl Sampler {
     }
 }
 
-/// A loop prepared for playback, with the crossfaded frames before its end.
-#[derive(Clone, Debug)]
+/// A loop prepared for playback. Its last `fade` frames blend into the frames
+/// before its start as they are read, so preparing it allocates nothing.
+#[derive(Clone, Copy, Debug)]
 struct LoopPlan {
     start: u64,
     end: u64,
-    /// First frame read from `tail`.
-    fade_from: u64,
-    tail: Vec<Vec<f32>>,
+    fade: u64,
+    /// `1 / fade`, or 0 without a crossfade.
+    inverse: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -413,30 +414,15 @@ pub(super) struct ZonePlan {
 }
 impl ZonePlan {
     fn new(zone: &SamplerZone, rate: u32) -> Self {
-        let looping = zone.sample_loop.map(|l| {
-            let (start, end, fade) = (l.start as usize, l.end as usize, l.crossfade as usize);
-            let tail = (0..zone.sample.channels())
-                .map(|c| {
-                    (0..fade)
-                        .map(|i| {
-                            // Equal power: the loop's end fades out as the frames
-                            // before its start fade in, reaching them at the jump.
-                            let t = (i as f64 + 0.5) / fade as f64;
-                            let out = sin_turns(0.25 - t / 4.0);
-                            let into = sin_turns(t / 4.0);
-                            (zone.sample.value(c, end - fade + i) as f64 * out
-                                + zone.sample.value(c, start - fade + i) as f64 * into)
-                                as f32
-                        })
-                        .collect()
-                })
-                .collect();
-            LoopPlan {
-                start: start as u64,
-                end: end as u64,
-                fade_from: (end - fade) as u64,
-                tail,
-            }
+        let looping = zone.sample_loop.map(|l| LoopPlan {
+            start: l.start as u64,
+            end: l.end as u64,
+            fade: l.crossfade as u64,
+            inverse: if l.crossfade == 0 {
+                0.0
+            } else {
+                1.0 / l.crossfade as f64
+            },
         });
         Self {
             low: zone.low.midi(),
@@ -477,9 +463,14 @@ impl ZonePlan {
                 if i >= l.end {
                     i = l.start + (i - l.start) % (l.end - l.start);
                 }
-                if i >= l.fade_from {
-                    let tail = &l.tail[channel.min(l.tail.len() - 1)];
-                    return tail[(i - l.fade_from) as usize] as f64;
+                if i + l.fade >= l.end {
+                    // Equal gain: the loop's last frames fade out as the frames
+                    // before its start fade in, reaching them at the jump, so
+                    // matching material keeps its level.
+                    let t = ((i + l.fade - l.end) as f64 + 0.5) * l.inverse;
+                    let out = self.sample.value(channel, i as usize) as f64;
+                    let into = self.sample.value(channel, (i - (l.end - l.start)) as usize) as f64;
+                    return out + (into - out) * t;
                 }
             }
             None if i >= self.end => return 0.0,
@@ -630,8 +621,10 @@ impl SamplerVoice {
         }
         self.position += self.step;
         if let Some(l) = &zone.looping {
+            // Jump back only once the filter's left edge has passed the loop's end,
+            // so every tap after the jump reads the loop, not what precedes it.
             let length = (l.end - l.start) << 32;
-            while self.position >> 32 >= l.end {
+            while self.position >> 32 >= l.end + (HALF - 1) as u64 {
                 self.position -= length;
             }
         }

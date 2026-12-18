@@ -492,7 +492,7 @@ fn text_errors_point_at_their_cause() {
         (
             "sampler s\n zone sample=take loop=10..2000\nend",
             2,
-            2,
+            24,
             ErrorCode::InvalidArgument,
         ),
         (
@@ -633,5 +633,74 @@ fn renders_are_pinned_by_a_checksum() {
     assert!(peak > 0.05 && peak < 1.0, "peak {peak}");
     assert_eq!(audio.frames(), 174_545);
     // Linux, Windows and WebAssembly (CI's webassembly job) must agree.
-    assert_eq!(fnv(&interleaved), 0xac79_0c9d_c02b_9d0f);
+    assert_eq!(fnv(&interleaved), 15_770_042_261_245_572_519);
+}
+
+/// A 100-frame period built from integers, so equal phases give equal samples.
+fn periodic(frames: usize) -> SampleData {
+    mono(
+        (0..frames)
+            .map(|i| ((i % 100) as f32 - 49.5) / 400.0 + if i % 100 < 30 { 0.1 } else { 0.0 })
+            .collect(),
+        RATE,
+    )
+}
+
+#[test]
+fn a_loop_from_the_first_frame_reads_like_one_further_in() {
+    // Both loops cover whole periods, so after each jump the filter must read the
+    // same frames: the loop's end, not what lies before its start.
+    let samples = bank(&[("wave", periodic(20_400))]);
+    let render = |loop_points: &str| {
+        left(&parse(
+            &format!(
+                "tempo 60\nsampler s release=0\n zone sample=wave root=c4 loop={loop_points}\nend\nchannel x = @s o4 c+2 g2"
+            ),
+            &samples,
+        ))
+    };
+    let from_zero = render("0..10000");
+    assert_eq!(from_zero, render("100..10100"));
+    assert!(from_zero.iter().any(|v| v.abs() > 0.005));
+}
+
+#[test]
+fn a_crossfade_keeps_the_level_of_matching_material() {
+    // Equal gain: blending a loop end with identical material changes nothing.
+    let samples = bank(&[("wave", periodic(20_400))]);
+    let render = |crossfade: u32| {
+        left(&parse(
+            &format!(
+                "tempo 60\nsampler s release=0\n zone sample=wave root=c4 loop=3000..13000 crossfade={crossfade}\nend\nchannel x = @s o4 c1"
+            ),
+            &samples,
+        ))
+    };
+    assert_eq!(render(2400), render(0));
+}
+
+#[test]
+fn keys_read_score_sharps_and_reject_signed_octaves() {
+    let samples = bank(&[("take", constant(0.5, 100))]);
+    let low = |key: &str| {
+        let score = parse(
+            &format!("sampler s\n zone sample=take key={key}\nend"),
+            &samples,
+        );
+        score.instruments()[0].1.sampler.as_ref().unwrap().zones[0]
+            .low
+            .midi()
+    };
+    assert_eq!(low("f+2"), 42);
+    assert_eq!(low("f#2"), 42);
+    assert_eq!(low("eb3"), 51);
+    assert_eq!(low("b3"), 59);
+    assert_eq!(low("bb3"), 58);
+    for bad in ["c-1", "f+-2", "c10", "h4"] {
+        let text = format!("sampler s\n zone sample=take key={bad}\nend");
+        assert!(
+            Score::parse_with(&text, &ScoreLimits::default(), &samples).is_err(),
+            "{bad}"
+        );
+    }
 }

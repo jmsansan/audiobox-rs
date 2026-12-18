@@ -59,7 +59,7 @@
 
 - Multisample sampler instruments (#130): a `sampler NAME` … `end` score block
   whose `zone` lines map recordings to key and velocity ranges, with a root note,
-  tuning, gain, pan, start and end frames, a sustain loop with an equal-power
+  tuning, gain, pan, start and end frames, a sustain loop with an equal-gain
   crossfade and a choke group. Round robin plays alternative takes in turn or as
   seeded draws, and one-shot samplers ignore note-offs. Notes are resampled with the
   mixer's 16-tap windowed-sinc filter, now shared by both. The audio comes from a
