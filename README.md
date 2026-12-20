@@ -691,6 +691,23 @@ fn render_song() -> audiobox::Result<audiobox::Audio> {
 - **Rust API:** `Score::channel` returns a writer that builds the same score in code;
   a parsed score compares equal to the same score built in code.
 
+### Instrument presets
+
+Twelve starting instruments cover the basic chiptune and synthwave sounds:
+`chip-lead`, `chip-bass`, `chip-arp`, `lead`, `bass`, `sub`, `acid`, `pluck`, `pad`,
+`strings`, `brass` and `supersaw`. `preset=NAME` starts from one and every other key on
+the line changes only what it names:
+
+```text
+instrument low  preset=bass
+instrument wide preset=pad cutoff=900 release=2000
+```
+
+Each is plain instrument text, balanced to about the same loudness. [The
+guide](docs/instrument-presets.md) prints the keys, says what each part of the sound is
+for and what to change first. `Instrument::preset("bass")` returns one in code, and
+`cargo run --example instrument_presets --features synth` renders them all.
+
 ### Plucked strings
 
 `pluck=on` turns an instrument into a Karplus–Strong string for guitar, plucked bass,

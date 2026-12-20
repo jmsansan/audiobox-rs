@@ -389,10 +389,121 @@ fn build_tree(tokens: Vec<(Token, Pos)>) -> Parsed<Vec<Node>> {
     }
 }
 
+/// A `key=value` word of an instrument line.
+#[derive(Clone, Copy)]
+struct InstrumentKey<'a> {
+    key: &'a str,
+    value: &'a str,
+    pos: Pos,
+    value_pos: Pos,
+}
+
+/// The words of an instrument line up to its end, or to the first that is no
+/// `key=value`, whose error is reported after those of the words before it.
+struct InstrumentLine<'a> {
+    keys: Vec<InstrumentKey<'a>>,
+    malformed: Option<ParseError>,
+    /// The name after `preset=` and its position, which the preset's keys share.
+    preset: Option<(&'a str, Pos)>,
+}
+
+/// The keys of an instrument line. Those of its `preset=NAME`, wherever that stands
+/// on the line, come first, without the ones the line sets itself; they take the
+/// position of the preset's name.
+fn instrument_line<'a>(cursor: &mut Cursor<'a>) -> Parsed<InstrumentLine<'a>> {
+    let mut line: Vec<InstrumentKey> = Vec::new();
+    let mut preset: Option<InstrumentKey> = None;
+    let mut malformed = None;
+    loop {
+        let (pos, word) = cursor.word();
+        if word.is_empty() {
+            break;
+        }
+        let Some((key, value)) = word.split_once('=') else {
+            malformed = Some(pos.syntax(format!("Expected key=value, found {word}")));
+            break;
+        };
+        let value_pos = Pos {
+            column: pos.column + key.chars().count() + 1,
+            ..pos
+        };
+        let found = InstrumentKey {
+            key,
+            value,
+            pos,
+            value_pos,
+        };
+        if key != "preset" {
+            line.push(found);
+        } else if preset.replace(found).is_some() {
+            return Err(pos.syntax("preset is set twice"));
+        }
+    }
+    let Some(preset) = preset else {
+        return Ok(InstrumentLine {
+            keys: line,
+            malformed,
+            preset: None,
+        });
+    };
+    let at = preset.value_pos;
+    let text = super::presets::keys(preset.value).ok_or_else(|| {
+        at.invalid(format!(
+            "Unknown instrument preset {}; the presets are {}",
+            preset.value,
+            super::INSTRUMENT_PRESETS.join(", ")
+        ))
+    })?;
+    let sets = |key: &str| line.iter().any(|own| own.key == key);
+    let mut keys: Vec<InstrumentKey> = text
+        .split(' ')
+        .filter_map(|word| word.split_once('='))
+        .filter(|(key, _)| !sets(key))
+        .map(|(key, value)| match value.rsplit_once(',') {
+            // Stages replace a preset's attack, decay and sustain; its release stays.
+            Some((_, release)) if key == "adsr" && sets("env") => ("release", release),
+            _ => (key, value),
+        })
+        .map(|(key, value)| InstrumentKey {
+            key,
+            value,
+            pos: at,
+            value_pos: at,
+        })
+        .collect();
+    keys.append(&mut line);
+    Ok(InstrumentLine {
+        keys,
+        malformed,
+        preset: Some((preset.value, at)),
+    })
+}
+
+/// The instrument that preset text describes.
+pub(super) fn parse_instrument_keys(text: &str) -> Parsed<Instrument> {
+    let mut cursor = Cursor::new(text, 1, 1);
+    let pos = cursor.pos();
+    build_instrument(instrument_line(&mut cursor)?, pos)
+}
+
 fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     cursor.skip_space();
     let name_pos = cursor.pos();
     let name = cursor.name("an instrument")?;
+    let line = instrument_line(cursor)?;
+    let preset = line.preset;
+    let instrument = build_instrument(line, name_pos).map_err(|mut e| {
+        if let Some((name, at)) = preset {
+            if (e.line, e.column) == (at.line, at.column) {
+                e.message += &format!(" (a key of the preset {name})");
+            }
+        }
+        e
+    })?;
+    Ok((name, instrument, name_pos))
+}
+
+fn build_instrument(line: InstrumentLine, name_pos: Pos) -> Parsed<Instrument> {
     let mut instrument = Instrument::default();
     let (mut wave, mut duties, mut noise) = ("pulse", None, None);
     let (mut arpeggio, mut arpeggio_step, mut duty_step) = (None, 16, 16);
@@ -405,18 +516,13 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     let mut pluck: Option<super::Pluck> = None;
     let mut pluck_options = Vec::new();
     let mut non_pluck_key = None;
-    loop {
-        let (pos, word) = cursor.word();
-        if word.is_empty() {
-            break;
-        }
-        let (key, value) = word
-            .split_once('=')
-            .ok_or_else(|| pos.syntax(format!("Expected key=value, found {word}")))?;
-        let value_pos = Pos {
-            column: pos.column + key.chars().count() + 1,
-            ..pos
-        };
+    for InstrumentKey {
+        key,
+        value,
+        pos,
+        value_pos,
+    } in line.keys
+    {
         let numbers = |count: std::ops::RangeInclusive<usize>| -> Parsed<Vec<i64>> {
             let list: Vec<_> = value.split(',').map(|v| v.trim().parse::<i64>()).collect();
             match list.into_iter().collect::<std::result::Result<Vec<_>, _>>() {
@@ -595,6 +701,9 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
             _ => return Err(pos.syntax(format!("Unknown instrument key {key}"))),
         }
     }
+    if let Some(error) = line.malformed {
+        return Err(error);
+    }
     if let Some(kind) = drum_kind {
         if let Some(pos) = melodic_key {
             return Err(pos.invalid("Drums cannot use melodic oscillator or modulation keys"));
@@ -717,7 +826,7 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
         synthwave::apply(wide_options, &mut instrument)?;
     }
     instrument.validate().map_err(|e| name_pos.wrap(e))?;
-    Ok((name, instrument, name_pos))
+    Ok(instrument)
 }
 
 /// The channel state that only exists in text: octave, default length and a pending `&`.

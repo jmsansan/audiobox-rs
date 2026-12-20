@@ -82,6 +82,7 @@
 //! | `drum-seed` | Fixed noise seed, 0..=4294967295 | `1` |
 //! | `drum-colour` | Noise colour, 0..=100: the noise band two octaves down at 0, up at 100 | `50` |
 //! | `pluck` | `on` selects a plucked string; see [Plucked strings](#plucked-strings) | none |
+//! | `preset` | One of the [`INSTRUMENT_PRESETS`]; see [Instrument presets](#instrument-presets) | none |
 //!
 //! Drums allow `volume`, `kit` and `drum-*` keys; melodic waveform, ADSR and modulation
 //! keys are rejected. Notes transpose pitched components relative to C4. Chiptune
@@ -92,6 +93,28 @@
 //! them to 8 bits (#131; see `docs/drum-kits.md`).
 //! These are synthetic characters, not emulations of a particular console or
 //! drum machine.
+//!
+//! ## Instrument presets
+//!
+//! `preset=NAME` starts an instrument from one of twelve built-in ones (#126),
+//! wherever it stands on the line. Every other key on the line replaces the preset's
+//! key of that name, and the preset's remaining keys stay. `env` replaces the
+//! preset's attack, decay and sustain as it does for an `adsr`, and keeps its
+//! release. A conflict with a key that came from the preset is reported at the
+//! preset's name. `docs/instrument-presets.md` gives every preset's keys, what each
+//! does and what to change first; [`Instrument::preset`] returns them in code.
+//!
+//! ```
+//! use audiobox::synth::Score;
+//! let score: Score = "
+//!     instrument low  preset=bass cutoff=350 glide=40
+//!     instrument high preset=pluck release=600
+//!     channel a = @low o2 l8 [c c >c< g]2
+//!     channel b = @high o4 l8 [c e g >c<]2
+//! ".parse()?;
+//! let stereo = score.render_stereo(48_000)?;
+//! # Ok::<(), audiobox::Error>(())
+//! ```
 //!
 //! ## Multi-stage envelopes
 //!
@@ -587,6 +610,8 @@ pub use strings::StringMachine;
 mod parse;
 mod pluck;
 pub use pluck::Pluck;
+mod presets;
+pub use presets::INSTRUMENT_PRESETS;
 mod sampler;
 pub use sampler::{
     CHOKE_MS, MAX_BANK_SAMPLES, MAX_LOOP_CROSSFADE, MAX_SAMPLE_BANK_FRAMES, MAX_SAMPLE_FRAMES,

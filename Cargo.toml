@@ -137,6 +137,10 @@ name = "fm_presets"
 required-features = ["synth"]
 
 [[example]]
+name = "instrument_presets"
+required-features = ["synth"]
+
+[[example]]
 name = "keyboard_voices"
 required-features = ["synth"]
 
