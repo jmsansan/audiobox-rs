@@ -4,6 +4,9 @@
 
 ### Changed
 
+- `synth::Instrument` has a new public field, `sampler` (#130); struct literals
+  need it, or `..Instrument::default()`.
+
 - `synth::DrumKit` has two new variants, `Analog` and `Digital`;
   `synth::DrumKind` seven, `LowTom`, `HighTom`, `Rimshot`, `Cowbell`, `Clave`,
   `Ride` and `Shaker`; and `synth::Drum` a new field, `colour` (#131).
@@ -53,6 +56,17 @@
   `..Instrument::default()`.
 
 ### Added
+
+- Multisample sampler instruments (#130): a `sampler NAME` … `end` score block
+  whose `zone` lines map recordings to key and velocity ranges, with a root note,
+  tuning, gain, pan, start and end frames, a sustain loop with an equal-gain
+  crossfade and a choke group. Round robin plays alternative takes in turn or as
+  seeded draws, and one-shot samplers ignore note-offs. Notes are resampled with the
+  mixer's 16-tap windowed-sinc filter, now shared by both. The audio comes from a
+  `synth::SampleBank` of `synth::SampleData` passed to the new
+  `synth::Score::parse_with`; `Sampler`, `SamplerZone`, `SampleLoop`, `RoundRobin`
+  and `Instrument::sampler` build the same instruments in code. Chords accept
+  sampler instruments. See `docs/sampler.md`.
 
 - Drum-machine kits and pieces (#131): `kit=analog` (deeper kick and toms,
   softly saturated sine tones, hats leaning on the metal bank) and `kit=digital` (held at

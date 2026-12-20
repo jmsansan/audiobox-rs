@@ -261,6 +261,9 @@ pub struct Instrument {
     /// A plucked string instead of the waveform and ADSR. Only `volume` applies
     /// besides it; see [`Instrument::pluck`].
     pub pluck: Option<super::Pluck>,
+    /// Recorded zones instead of the waveform (#130). The envelope, its stages and
+    /// `volume` apply besides it; see [`Instrument::sampler`].
+    pub sampler: Option<super::Sampler>,
     pub waveform: Waveform,
     pub envelope: Envelope,
     /// Multi-stage amplitude envelope (#73), replacing the envelope's attack,
@@ -292,6 +295,7 @@ impl Instrument {
             drum: None,
             fm: None,
             pluck: None,
+            sampler: None,
             waveform,
             envelope: Envelope::default(),
             stages: None,
@@ -346,7 +350,42 @@ impl Instrument {
             ..Self::default()
         }
     }
+    /// A sampler at full instrument volume, with an instant attack, full sustain
+    /// and a 30 ms release, so a note-off does not click. Velocity scales the
+    /// level linearly, as for waveform instruments.
+    pub fn sampler(settings: super::Sampler) -> Self {
+        Self {
+            sampler: Some(settings),
+            envelope: Envelope {
+                attack_ms: 0,
+                decay_ms: 0,
+                sustain: 100,
+                release_ms: 30,
+            },
+            ..Self::default()
+        }
+    }
     pub fn validate(&self) -> Result<()> {
+        if let Some(sampler) = &self.sampler {
+            sampler.validate()?;
+            if self.pluck.is_some()
+                || self.fm.is_some()
+                || self.synthwave.is_some()
+                || self.morph.is_some()
+                || self.strings.is_some()
+                || self.chip.is_some()
+                || self.drum.is_some()
+                || self.waveform != Waveform::default()
+                || self.slide != 0
+                || self.vibrato.is_some()
+                || self.arpeggio.is_some()
+                || self.duty_sweep.is_some()
+            {
+                return Err(Error::invalid(
+                    "A sampler plays its recordings with its envelope, without other sources or melodic modulation",
+                ));
+            }
+        }
         if let Some(pluck) = &self.pluck {
             pluck.validate()?;
             if self.fm.is_some()
@@ -824,15 +863,16 @@ impl ChannelWriter<'_> {
             return Err(Error::invalid("A chord needs 1..=16 distinct pitches"));
         }
         let chosen = &self.score.instruments[instrument].1;
-        let voices = match (chosen.synthwave, &chosen.fm, chosen.pluck) {
+        let voices = match (chosen.synthwave, &chosen.fm, chosen.pluck, &chosen.sampler) {
+            (.., Some(s)) => s.voices as usize,
             (Some(s), ..) => s.voices as usize,
-            (_, Some(f), _) => f.voices as usize,
-            (.., Some(p)) => p.voices as usize,
+            (_, Some(f), ..) => f.voices as usize,
+            (_, _, Some(p), _) => p.voices as usize,
             _ => 0,
         };
         if chord && pitches.len() > voices {
             return Err(Error::invalid(
-                "Chord needs a synthwave, FM or plucked instrument with enough voices",
+                "Chord needs a synthwave, FM, plucked or sampler instrument with enough voices",
             ));
         }
         if pitches.len() > self.score.limits.max_notes.saturating_sub(self.score.notes) {
