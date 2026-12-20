@@ -446,9 +446,9 @@
 //! - **Voices.** Notes take voices as synthwave notes do; a note beyond `voices` takes
 //!   a sounding voice and cuts it. Notes of several samplers on one channel share
 //!   its choke groups.
-//! - **Memory and determinism.** Zones share the bank's audio. Crossfades are mixed
-//!   and the interpolation tables built when the synth is prepared, so `fill` and
-//!   `reset` allocate nothing. Zones are chosen before rendering: the same score
+//! - **Memory and determinism.** Zones share the bank's audio, crossfades are blended
+//!   as they are read and the interpolation tables are built with the synth, so `fill`
+//!   and `reset` allocate nothing. Zones are chosen before rendering: the same score
 //!   gives the same samples, in one pass or in chunks, on every platform.
 //!
 //! ```

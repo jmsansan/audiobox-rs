@@ -219,8 +219,8 @@ impl RoundRobin {
 
 /// A sustain loop in a zone's sample: frames `start..end`, repeated while the
 /// note is held and through its release. `crossfade` frames before `end` blend
-/// into the frames before `start` with equal-power curves, so the jump back is
-/// smooth.
+/// into the frames before `start` with equal-gain (linear) curves as they are read,
+/// so the jump back is smooth.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SampleLoop {
     pub start: u32,

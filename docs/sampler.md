@@ -50,8 +50,8 @@ sampler piano voices=16 release=400
 end
 ```
 
-No note here moves more than five semitones from its root. Notes outside every zone are silent,
-so extend the outer zones to the range the music needs. Synthetic tones bear larger
+No note here moves more than five semitones from its root. Notes outside every zone
+are silent, so extend the outer zones to the range the music needs. Synthetic tones bear larger
 moves than voices and acoustic instruments.
 
 `key=NOTE` maps a single key and, unless `root` says otherwise, plays the recording
@@ -109,10 +109,11 @@ the note is held longer.
 Choose a loop in the steady part of the sound, after the attack and before any fade.
 Unless the waveform runs on smoothly from the loop's end into its start, the jump
 clicks. `crossfade` blends the last frames before the end into the frames before the
-start with equal-gain (linear) curves. A seam between matching material keeps its
-level exactly; material that differs dips by up to 3 dB halfway through the blend.
-50 to 200 ms suits most sustained sounds. It needs as many frames before the
-loop's start as it is long.
+start with equal-gain (linear) curves. Matching material keeps its level through the
+blend; unrelated material dips by about 3 dB halfway, and material in opposite phase
+cancels there, so pick loop points where the waveform repeats. 50 to 200 ms suits most
+sustained sounds. A crossfade needs as many frames before the loop's start as it is
+long.
 
 ## One-shots and choke groups
 
@@ -141,11 +142,12 @@ Notes are resampled with the mixer's 16-tap windowed-sinc filter. A note at its 
 from a recording at the output rate, reads the samples unchanged. Up to eight times
 the recording's speed the filter attenuates the partials that would alias; above that
 it can alias, and speeds stop at 64 times. A transposed voice reads 16 neighbouring
-frames of each channel for every frame it renders.
+frames of each channel for every frame it renders, and up to twice as many inside a
+crossfade.
 
-Zones are chosen when the synth is prepared, crossfades are mixed and the tables built
-then too, so filling a buffer allocates nothing and renders the same samples in one
-pass or in chunks, on every platform.
+Zones are chosen and the tables built when the synth is prepared, and crossfades are
+blended as they are read, so filling a buffer allocates nothing and renders the same
+samples in one pass or in chunks, on every platform.
 
 ## Limits
 
