@@ -57,6 +57,13 @@
 
 ### Added
 
+- Instrument presets (#126): `preset=NAME` on an `instrument` line starts from one of
+  twelve chiptune and synthwave instruments, and the line's other keys replace only
+  the preset's keys of the same name. `synth::INSTRUMENT_PRESETS` and
+  `Instrument::preset` give them in code. `docs/instrument-presets.md` prints every
+  preset's keys with what to change first and its measured loudness and brightness;
+  `examples/instrument_presets.rs` renders each one.
+
 - Multisample sampler instruments (#130): a `sampler NAME` … `end` score block
   whose `zone` lines map recordings to key and velocity ranges, with a root note,
   tuning, gain, pan, start and end frames, a sustain loop with an equal-gain
