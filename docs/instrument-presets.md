@@ -51,7 +51,8 @@ name. Write the keys you want instead.
 ## The presets
 
 Each entry lists the preset's keys, wrapped here for reading; on a score line they are
-one line. The phrase is what `examples/instrument_presets.rs` renders.
+one line. The phrase is the one `examples/instrument_presets.rs` renders, or its
+beginning.
 
 ### `chip-lead`
 

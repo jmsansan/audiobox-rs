@@ -184,6 +184,32 @@ fn errors_point_at_the_word_that_caused_them() {
     at("preset=lead voices=4", 7, invalid);
     at("pluck=on preset=pad", 16, invalid);
     at("drum=kick preset=pad", 17, invalid);
+    // So does one that only shows in the instrument as a whole.
+    for keys in [
+        "preset=chip-bass arpeggio=0,4,7",
+        "preset=strings wave=saw",
+        "preset=pad wave=noise",
+        "preset=pad table=basic",
+        "preset=bass macro-volume=15,8",
+    ] {
+        let message = at(keys, 7, invalid);
+        assert!(message.contains("keys of the preset"), "{keys}: {message}");
+    }
+    // What the line gets wrong without the preset too stays the line's own error.
+    for (keys, column) in [
+        ("preset=chip-bass macro-volume=99", 30),
+        ("preset=pad legato=on", 18),
+        ("preset=pad glide=40", 17),
+        ("glide=40 preset=pad", 6),
+    ] {
+        let message = at(keys, column, invalid);
+        assert!(!message.contains("preset"), "{keys}: {message}");
+    }
+    // And a conflict among its own keys is reported as without a preset.
+    let own = "arpeggio=0,4 macro-arpeggio=0,4";
+    let expected = line(own).unwrap_err();
+    let found = line(&format!("{own} preset=chip-arp")).unwrap_err();
+    assert_eq!(found.to_string(), expected.to_string());
 }
 
 #[test]

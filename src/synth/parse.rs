@@ -491,14 +491,27 @@ fn parse_instrument(cursor: &mut Cursor) -> Parsed<(String, Instrument, Pos)> {
     let name_pos = cursor.pos();
     let name = cursor.name("an instrument")?;
     let line = instrument_line(cursor)?;
-    let preset = line.preset;
-    let instrument = build_instrument(line, name_pos).map_err(|mut e| {
-        if let Some((name, at)) = preset {
-            if (e.line, e.column) == (at.line, at.column) {
-                e.message += &format!(" (a key of the preset {name})");
-            }
+    let Some((preset, at)) = line.preset else {
+        return Ok((name, build_instrument(line, name_pos)?, name_pos));
+    };
+    // The line without the preset's keys, to tell its own errors from conflicts.
+    let own = InstrumentLine {
+        keys: line.keys.iter().filter(|k| k.pos != at).copied().collect(),
+        malformed: None,
+        preset: None,
+    };
+    let instrument = build_instrument(line, name_pos).map_err(|e| {
+        let is_at = |p: Pos| (p.line, p.column) == (e.line, e.column);
+        if !is_at(name_pos) && !is_at(at) {
+            return e;
         }
-        e
+        match build_instrument(own, name_pos) {
+            Err(alone) if alone.message == e.message => alone,
+            _ => at.error(
+                e.code,
+                format!("{} (with the keys of the preset {preset})", e.message),
+            ),
+        }
     })?;
     Ok((name, instrument, name_pos))
 }

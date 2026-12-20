@@ -100,8 +100,9 @@
 //! wherever it stands on the line. Every other key on the line replaces the preset's
 //! key of that name, and the preset's remaining keys stay. `env` replaces the
 //! preset's attack, decay and sustain as it does for an `adsr`, and keeps its
-//! release. A conflict with a key that came from the preset is reported at the
-//! preset's name. `docs/instrument-presets.md` gives every preset's keys, what each
+//! release. An error is reported at the key of the line that causes it, or at the
+//! preset's name when the line's keys conflict with the preset's.
+//! `docs/instrument-presets.md` gives every preset's keys, what each
 //! does and what to change first; [`Instrument::preset`] returns them in code.
 //!
 //! ```
