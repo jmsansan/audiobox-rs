@@ -416,15 +416,15 @@
 //! | Key on a `zone` line | Value | Default |
 //! | --- | --- | --- |
 //! | `sample` | A name in the bank; required | |
-//! | `root` | The note the recording plays at its own pitch: `c4`, `f#2`, `eb3` or MIDI 0..=127 | `c4`, or the `key` |
-//! | `keys` / `key` | `LOW..HIGH` notes, or one note | every note |
+//! | `root` | The note the recording plays at its own pitch: `c4`, `f#2` or `f+2`, `eb3`, in octaves 0 to 9, or MIDI 0..=127 | `c4`, or the `key` |
+//! | `keys` / `key` | `LOW..HIGH` notes written like `root`, or one note | every note |
 //! | `velocity` | `LOW..HIGH`, 0..=127 | `0..127` |
 //! | `tune` | -1200..=1200 cents; positive raises | `0` |
 //! | `gain` | -60..=24 dB, at most one decimal | `0` |
 //! | `pan` | -100..=100, added to the sampler's pan | `0` |
 //! | `start` / `end` | First frame played, and the frame after the last | whole sample |
 //! | `loop` | `START..END` frames repeated while the note sounds, END excluded | none |
-//! | `crossfade` | Frames before the loop's end blended with those before its start, equal-gain, 0..=65536; at most the loop's length and its start | `0` |
+//! | `crossfade` | Frames before the loop's end blended with those before its start, equal-gain, 0..=65536; at most the loop's length and the frames from the zone's `start` to the loop's | `0` |
 //! | `cut` | Choke group, 1..=255: a note of the group fades the channel's sounding notes of the same group out over 5 ms, as a closed hat cuts an open one | none |
 //!
 //! - **Pitch.** A note plays its zone at 2^((note − root)/12 + tune/1200) times the

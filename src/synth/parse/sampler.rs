@@ -307,9 +307,11 @@ impl Block {
                     "A loop must lie within the zone's frames, its start before its end",
                 ));
             }
-            if l.crossfade > l.end - l.start || l.crossfade > l.start {
+            if l.crossfade > l.end - l.start || l.crossfade > l.start - zone.start {
                 let at = crossfade.map_or(pos, |(_, _, at)| at);
-                return Err(at.invalid("A loop's crossfade is at most its length and its start"));
+                return Err(at.invalid(
+                    "A loop's crossfade is at most its length and the frames from the zone's start to the loop's",
+                ));
             }
         }
         zone.validate().map_err(|e| pos.wrap(e))?;

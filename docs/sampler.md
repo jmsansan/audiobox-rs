@@ -112,8 +112,8 @@ clicks. `crossfade` blends the last frames before the end into the frames before
 start with equal-gain (linear) curves. Matching material keeps its level through the
 blend; unrelated material dips by about 3 dB halfway, and material in opposite phase
 cancels there, so pick loop points where the waveform repeats. 50 to 200 ms suits most
-sustained sounds. A crossfade needs as many frames before the loop's start as it is
-long.
+sustained sounds. A crossfade needs as many frames between the zone's `start` and the
+loop's as it is long: nothing before `start` is ever heard.
 
 ## One-shots and choke groups
 

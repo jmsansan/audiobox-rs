@@ -226,7 +226,8 @@ pub struct SampleLoop {
     pub start: u32,
     /// Exclusive.
     pub end: u32,
-    /// At most the loop's length, its start and [`MAX_LOOP_CROSSFADE`].
+    /// At most the loop's length, the frames from the zone's start to the loop's
+    /// and [`MAX_LOOP_CROSSFADE`].
     pub crossfade: u32,
 }
 
@@ -315,10 +316,10 @@ impl SamplerZone {
             }
             if l.crossfade > MAX_LOOP_CROSSFADE
                 || l.crossfade > l.end - l.start
-                || l.crossfade > l.start
+                || l.crossfade > l.start - self.start
             {
                 return Err(Error::invalid(format!(
-                    "A loop's crossfade is at most its length, its start and {MAX_LOOP_CROSSFADE} frames"
+                    "A loop's crossfade is at most its length, the frames from the zone's start to the loop's and {MAX_LOOP_CROSSFADE}"
                 )));
             }
         }

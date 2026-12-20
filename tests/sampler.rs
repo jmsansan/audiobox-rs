@@ -502,6 +502,31 @@ fn text_errors_point_at_their_cause() {
             ErrorCode::Syntax,
         ),
         (
+            "sampler s\n zone sample=take end=2000\nend",
+            2,
+            23,
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "sampler s\n zone sample=take start=500 end=400\nend",
+            2,
+            25,
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "sampler s\n zone sample=take loop=10..20 crossfade=11\nend",
+            2,
+            41,
+            ErrorCode::InvalidArgument,
+        ),
+        // The blend would read frames before the zone's start.
+        (
+            "sampler s\n zone sample=take start=8 loop=10..20 crossfade=3\nend",
+            2,
+            49,
+            ErrorCode::InvalidArgument,
+        ),
+        (
             "sampler s one-shot=on\n zone sample=take loop=10..20\nend",
             2,
             19,
@@ -586,7 +611,8 @@ fn fnv(samples: &[f32]) -> u64 {
 #[test]
 fn renders_are_pinned_by_a_checksum() {
     // Recordings built with integer arithmetic, so they are equal on every platform:
-    // a stereo sawtooth at 44.1 kHz and a seeded, decaying noise burst.
+    // a stereo sawtooth at 44.1 kHz and a seeded, decaying noise burst. The loops are
+    // no multiple of the sawtooth's 100 frames, so the jump and the blend both count.
     let saw: Vec<f32> = (0..20_000)
         .map(|i| ((i % 100) as f32 / 50.0 - 1.0) * 0.4)
         .collect();
@@ -610,8 +636,8 @@ fn renders_are_pinned_by_a_checksum() {
         "tempo 132
          sampler keys voices=4 adsr=8,120,60,150 pan=-30
            zone sample=saw root=a3 keys=c2..b3 velocity=0..90 gain=-2.5
-           zone sample=saw root=a3 keys=c2..b3 velocity=91..127 tune=7 loop=4000..17000 crossfade=1500
-           zone sample=saw root=a4 keys=c4..c6 start=200 end=19000 loop=6000..18000 crossfade=3000 pan=40
+           zone sample=saw root=a3 keys=c2..b3 velocity=91..127 tune=7 loop=4000..17037 crossfade=1500
+           zone sample=saw root=a4 keys=c4..c6 start=200 end=19000 loop=6000..18041 crossfade=3000 pan=40
          end
          sampler kit one-shot=on round-robin=random seed=11 voices=6
            zone sample=burst key=c2 cut=1
@@ -633,7 +659,7 @@ fn renders_are_pinned_by_a_checksum() {
     assert!(peak > 0.05 && peak < 1.0, "peak {peak}");
     assert_eq!(audio.frames(), 174_545);
     // Linux, Windows and WebAssembly (CI's webassembly job) must agree.
-    assert_eq!(fnv(&interleaved), 15_770_042_261_245_572_519);
+    assert_eq!(fnv(&interleaved), 15_533_243_524_272_865_831);
 }
 
 /// A 100-frame period built from integers, so equal phases give equal samples.
@@ -662,6 +688,34 @@ fn a_loop_from_the_first_frame_reads_like_one_further_in() {
     let from_zero = render("0..10000");
     assert_eq!(from_zero, render("100..10100"));
     assert!(from_zero.iter().any(|v| v.abs() > 0.005));
+}
+
+#[test]
+fn a_loop_shorter_than_the_filter_repeats_exactly() {
+    // The 16-tap filter spans a 5-frame loop several times over; it must read the same
+    // frames as from a recording with the loop written out.
+    let attack: Vec<f32> = (0..40)
+        .map(|i| (i * 7919 % 101) as f32 / 101.0 - 0.5)
+        .collect();
+    let mut written = attack.clone();
+    while written.len() < 60_000 {
+        written.extend_from_within(35..40);
+    }
+    let samples = bank(&[
+        ("looped", mono(attack, RATE)),
+        ("written", mono(written, RATE)),
+    ]);
+    let render = |zone: &str| {
+        left(&parse(
+            &format!(
+                "tempo 120\nsampler s release=0\n zone root=c4 sample={zone}\nend\nchannel x = @s o4 c4 g4 o3 d4"
+            ),
+            &samples,
+        ))
+    };
+    let looped = render("looped loop=35..40");
+    assert_eq!(looped, render("written"));
+    assert!(looped[60_000..70_000].iter().any(|v| v.abs() > 0.005));
 }
 
 #[test]
