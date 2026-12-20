@@ -5,8 +5,8 @@ None is copied from a synthesizer, a record or a preset bank. They are starting
 points: each entry says what every part of the sound is for and what to change first
 to make it yours.
 
-They have been measured, not yet approved by ear. The owner's listening decides
-which stay as they are.
+They have been measured, and the owner approved them by ear on the whole (see the
+[listening record](#owner-listening-record)).
 
 ## Using one
 
@@ -291,3 +291,9 @@ loudness (-18 LUFS, less where peaks would clip), so listening compares tone.
 - FM sounds: `fm NAME preset=…` starts from one of the [FM presets](fm-presets.md).
 - Drums: `drum=` and `kit=` select the [drum kits](drum-kits.md).
 - Acoustic instruments: play recordings with a [sampler](sampler.md).
+
+## Owner listening record
+
+| Date | Material | Finding |
+| --- | --- | --- |
+| 2026-12-20 | the twelve WAVs of `examples/instrument_presets.rs`, at -18 LUFS | approved on the whole: "en general todas se escuchan bien" |
