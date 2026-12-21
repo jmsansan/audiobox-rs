@@ -139,4 +139,4 @@ about 12%. Ramps are short in practice, so the static figure is the usual one.
 
 | Date | Material | Finding |
 | --- | --- | --- |
-| | the fixtures above | pending |
+| 2026-12-21 | the fixtures above | approved for release ("suenan muy bien"). |

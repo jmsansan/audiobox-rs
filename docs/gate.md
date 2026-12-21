@@ -114,4 +114,4 @@ The fixtures are scaled by 2.5 (about +8 dB) for comfortable listening.
 
 | Date | Material | Finding |
 | --- | --- | --- |
-| | the fixtures above | pending |
+| 2026-12-21 | the fixtures above | approved for release ("suenan muy bien"). |
