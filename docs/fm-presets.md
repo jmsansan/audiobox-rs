@@ -4,8 +4,9 @@ Eleven starting patches for the FM instrument, written for this crate. None is c
 or converted from a factory or third-party bank. They are starting points: each entry
 says how the sound is built and what to change first.
 
-They have been measured, not yet approved by ear. The owner's listening decides
-which stay as they are (#147).
+They have been measured and approved by ear: on 2026-12-21 the owner listened to
+all eleven and the four FM sound-effect kinds and approved them for release (#147,
+#148).
 
 ## Using one
 
