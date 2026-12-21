@@ -669,7 +669,7 @@ callback is the time of one 256-frame block, whose deadline is 5333 µs.
 | `fm-6op-2x` | 3.6× | 1427 µs | 2373 µs | 4381 µs | 0 |
 
 No callback missed its deadline. The raw results are in
-[`performance/fm-windows.csv`](performance/fm-windows.csv). These numbers describe this
+[`performance/fm-windows.csv`](https://github.com/jmsansan/audiobox-rs/blob/v0.10.0/docs/performance/fm-windows.csv). These numbers describe this
 machine only; they are not a guarantee for another. Reproduce them with:
 
 ```text
