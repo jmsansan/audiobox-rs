@@ -335,6 +335,40 @@ end
 channel a=@keys o4 l8 L [{c e g b} {d f a >c<}]4
 channel b=@keys o5 l16 L [c e g >c< g e d g]2";
 
+/// The two-operator case with `oversample=2`.
+const FM_TWO_OVERSAMPLED: &str = "tempo 110
+fm bell algorithm=2 feedback=3 voices=8 oversample=2
+  op 1 ratio=1 rates=95,40,30,50 levels=99,70,0,0
+  op 2 ratio=3,50 level=80 rates=95,50,40,50 levels=99,50,0,0
+end
+channel a=@bell o4 l8 L [{c e g b} {d f a >c<}]4
+channel b=@bell o5 l16 L [c e g >c< g e d g]2";
+
+/// Eight four-operator voices: the six-operator patch with operators 5 and 6 off.
+/// Algorithm 5 feeds operator 6 back, so `feedback` has no effect here.
+const FM_FOUR: &str = "tempo 110
+fm keys algorithm=5 feedback=6 voices=8
+  pitch rates=80,80,80,80 levels=52,50,50,50
+  op 1 ratio=1 rates=96,45,35,60 levels=99,80,0,0
+  op 2 ratio=14 level=62 rates=95,60,50,70 levels=99,60,0,0
+  op 3 ratio=1 detune=3 rates=95,40,30,55 levels=99,90,0,0
+  op 4 ratio=1 level=80 rates=95,45,30,55 levels=99,85,0,0
+end
+channel a=@keys o4 l8 L [{c e g b} {d f a >c<}]4
+channel b=@keys o5 l16 L [c e g >c< g e d g]2";
+
+/// The four-operator case with `oversample=2`.
+const FM_FOUR_OVERSAMPLED: &str = "tempo 110
+fm keys algorithm=5 feedback=6 voices=8 oversample=2
+  pitch rates=80,80,80,80 levels=52,50,50,50
+  op 1 ratio=1 rates=96,45,35,60 levels=99,80,0,0
+  op 2 ratio=14 level=62 rates=95,60,50,70 levels=99,60,0,0
+  op 3 ratio=1 detune=3 rates=95,40,30,55 levels=99,90,0,0
+  op 4 ratio=1 level=80 rates=95,45,30,55 levels=99,85,0,0
+end
+channel a=@keys o4 l8 L [{c e g b} {d f a >c<}]4
+channel b=@keys o5 l16 L [c e g >c< g e d g]2";
+
 /// The six-operator case with `oversample=2`.
 const FM_SIX_OVERSAMPLED: &str = "tempo 110
 fm keys algorithm=5 feedback=6 voices=8 oversample=2
@@ -617,6 +651,9 @@ fn synth_cases(cases: &mut Vec<Case>, seconds: f64, tag: &str) {
         ("pad-lfo", PAD_LFO, true),
         ("drums", DRUMS, false),
         ("fm-2op", FM_TWO, true),
+        ("fm-2op-2x", FM_TWO_OVERSAMPLED, true),
+        ("fm-4op", FM_FOUR, true),
+        ("fm-4op-2x", FM_FOUR_OVERSAMPLED, true),
         ("fm-6op", FM_SIX, true),
         ("fm-6op-2x", FM_SIX_OVERSAMPLED, true),
     ] {

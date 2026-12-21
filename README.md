@@ -42,7 +42,7 @@ only what you use:
 | Feature | Module | Adds |
 | --- | --- | --- |
 | `mixer` | [`audiobox::mixer`](https://docs.rs/audiobox/latest/audiobox/mixer/) | Real-time game mixer: voices, buses, fades, loops and resampling |
-| `synth` | [`audiobox::synth`](https://docs.rs/audiobox/latest/audiobox/synth/) | 8-bit style synthesizer and text score format |
+| `synth` | [`audiobox::synth`](https://docs.rs/audiobox/latest/audiobox/synth/) | Text score format with chiptune, synthwave, six-operator FM (DX7-class), plucked and sampler instruments |
 | `file-stream` | `audiobox::stream::FileStream` (native) | Bounded disk streaming on a reader thread; mixer optional |
 | `sfx` | [`audiobox::sfx`](https://docs.rs/audiobox/latest/audiobox/sfx/) | Parametric sound effects with seeded presets (enables `synth`) |
 | `assets` | `audiobox::assets` | Background loading on native targets and a budgeted cache of decoded sounds |
@@ -732,7 +732,8 @@ keyboard scaling shapes level and envelope speed across the range. One LFO per v
 with six waveforms, a delay and tempo sync adds vibrato, and tremolo per operator.
 `oversample=2` cleans up bright patches on high notes; see [the aliasing
 measurements](docs/fm-aliasing.md). See [the FM voice contract](docs/fm-voice.md) for every key,
-the algorithm table and the conversion curves.
+the algorithm table, the conversion curves, [what is not
+emulated](docs/fm-voice.md#what-is-not-emulated) and [measured cost](docs/fm-voice.md#cost).
 
 ```rust
 use audiobox::synth::Score;
@@ -754,7 +755,10 @@ Start from one of eleven [presets](docs/fm-presets.md) with `fm keys preset=epia
 and override any value on the lines that follow. `synth::FmPatch` reads and writes one block on its own, and `synth::read_dx7`
 converts DX7 single-voice and 32-voice files into patches (no patch data ships with
 the crate). Run
-`cargo run --example fm_voices --features synth` for four patches in a short piece.
+`cargo run --example fm_voices --features synth` for four patches in a short piece, and
+`cargo run --release --example fm_listening --features sfx -- OUT_DIR [FILE.syx]` to
+render every preset, the FM sound-effect kinds and the voices of a DX7 file for
+listening.
 
 ### Samplers
 
