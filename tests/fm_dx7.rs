@@ -634,3 +634,53 @@ fn short_messages_of_other_makers_are_skipped() {
         assert!(read.warnings.iter().any(|w| w.message.contains("skipped")));
     }
 }
+
+/// The first quarter second of every voice of the generated bank, at 44.1 and 48 kHz,
+/// mono and stereo: one hash per rate and channel count (#148).
+#[test]
+fn a_generated_bank_renders_pinned_samples() {
+    let pinned: [u64; 4] = [
+        0xaf147098a84d8afc,
+        0xb9fbfb3caaac68c9,
+        0x6617dc5841cfc61a,
+        0x3d88972b7bb1cd95,
+    ];
+    let read = read_dx7(&bank(&generated_bank())).unwrap();
+    let options = RenderOptions {
+        gain: 1.0,
+        ..RenderOptions::default()
+    };
+    let mut got = Vec::new();
+    let mut audible = 0;
+    for rate in [44_100u32, 48_000] {
+        for stereo in [false, true] {
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for voice in &read.voices {
+                let patch = &voice.patch;
+                let text = format!("tempo 120\n{patch}channel a=@{} q8 c4!100 r8", patch.name);
+                let score = Score::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                let mut synth = if stereo {
+                    Synth::new_stereo(&score, rate, &options)
+                } else {
+                    Synth::new(&score, rate, &options)
+                }
+                .unwrap();
+                let channels = if stereo { 2 } else { 1 };
+                let mut out = vec![0.0f32; rate as usize / 4 * channels];
+                let written = synth.fill(&mut out);
+                out.truncate(written * channels);
+                assert!(out.iter().all(|x| x.is_finite()), "{text}");
+                audible += usize::from(out.iter().any(|x| x.abs() > 0.01));
+                for sample in &out {
+                    for byte in sample.to_bits().to_le_bytes() {
+                        hash = (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
+            }
+            got.push(format!("{hash:#018x}"));
+        }
+    }
+    assert!(audible >= 4 * 8, "only {audible} renders were audible");
+    let pinned: Vec<String> = pinned.iter().map(|h| format!("{h:#018x}")).collect();
+    assert_eq!(got.join(", "), pinned.join(", "));
+}

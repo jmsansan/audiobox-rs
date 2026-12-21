@@ -242,3 +242,59 @@ fn preset_samples_are_pinned() {
     };
     assert_eq!(show(&got), show(&pinned));
 }
+
+fn fnv(hash: &mut u64, samples: &[f32]) {
+    for sample in samples {
+        for byte in sample.to_bits().to_le_bytes() {
+            *hash = (*hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Every preset at 44.1 and 48 kHz, mono and stereo (#148).
+#[test]
+fn preset_samples_are_pinned_at_both_rates_mono_and_stereo() {
+    let pinned: [u64; 11] = [
+        0x385c973ea3bfe935,
+        0x49bb0dd9d65550de,
+        0x478a2f2b7db9eca3,
+        0xf19c7d747a331a23,
+        0x18a360a3f824b71e,
+        0x4e829a834169e2b1,
+        0xe2763bf6169d46c6,
+        0x09121f13ea57a111,
+        0xac239e3d21cfefd9,
+        0x302ee2048f710a79,
+        0x1ac725c0f83a7648,
+    ];
+    let options = RenderOptions {
+        gain: 1.0,
+        ..RenderOptions::default()
+    };
+    let mut got = Vec::new();
+    for name in FM_PRESETS {
+        let notes = if FmPatch::preset(name).unwrap().voice.voices > 1 {
+            "o4 {c e g}4!100 r8"
+        } else {
+            "o3 c4!100 r8"
+        };
+        let score = Score::parse(&format!(
+            "tempo 120\nfm p preset={name}\nend\nchannel a=@p q8 {notes}"
+        ))
+        .unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for rate in [44_100, 48_000] {
+            for audio in [
+                score.render_with(rate, &options).unwrap(),
+                score.render_stereo_with(rate, &options).unwrap(),
+            ] {
+                for channel in 0..audio.channels() {
+                    fnv(&mut hash, audio.channel_data(channel).unwrap());
+                }
+            }
+        }
+        got.push(format!("{hash:#018x}"));
+    }
+    let pinned: Vec<String> = pinned.iter().map(|h| format!("{h:#018x}")).collect();
+    assert_eq!(got.join(", "), pinned.join(", "));
+}

@@ -41,6 +41,8 @@ fn peak(samples: &[f32]) -> f32 {
 
 #[test]
 fn every_preset_is_the_instrument_its_guide_prints() {
+    // A Windows checkout may turn the guide's line ends into CRLF.
+    let guide = GUIDE.replace("\r\n", "\n");
     assert_eq!(INSTRUMENT_PRESETS.len(), 12);
     for name in INSTRUMENT_PRESETS {
         let instrument = preset(name);
@@ -51,7 +53,7 @@ fn every_preset_is_the_instrument_its_guide_prints() {
             "{name}"
         );
         // The first text block under the preset's heading holds all its keys.
-        let entry = GUIDE.split(&format!("### `{name}`\n")).nth(1);
+        let entry = guide.split(&format!("### `{name}`\n")).nth(1);
         let block = entry
             .and_then(|text| text.split("```text\n").nth(1))
             .and_then(|text| text.split("```").next())
@@ -59,7 +61,7 @@ fn every_preset_is_the_instrument_its_guide_prints() {
         let keys = block.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(line(&keys).unwrap(), instrument, "{name} in the guide");
         assert!(
-            GUIDE.contains(&format!("\n| `{name}` |")),
+            guide.contains(&format!("\n| `{name}` |")),
             "{name} is measured"
         );
     }

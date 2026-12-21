@@ -250,3 +250,59 @@ channel d=@kit o2 l16 c L [c d c d d c]4",
     assert_eq!(FREES.load(Ordering::SeqCst), 0);
     assert!(buffer.iter().any(|&s| s != 0.0));
 }
+
+/// FM voices still releasing are stolen by every chord, under held-note controls that ramp operator
+/// levels, feedback and the LFO depths (#148).
+#[test]
+fn fm_stealing_and_controls_do_not_allocate() {
+    use audiobox::synth::{ControlEvent, ControlParameter, ControlTarget};
+    let score = Score::parse(
+        "tempo 200
+fm keys algorithm=1 feedback=7 voices=3 unison=3 unison-detune=20 spread=80
+  lfo wave=sample-hold speed=70 pitch=30 amp=40 sync=off
+  op 1 rates=99,40,30,50 levels=99,80,60,0 amp-sensitivity=3
+  op 2 ratio=3 level=80
+  op 3 detune=2
+  op 4 ratio=7 level=70 rates=90,50,40,40
+  op 5 ratio=0.5
+  op 6 fixed=1000 level=60
+end
+channel k=@keys l16 [{c e g} {c f a} {d f b} {e g >c<}]16",
+    )
+    .unwrap();
+    let options = RenderOptions::default();
+    let target = ControlTarget::Instrument {
+        track: 0,
+        instrument: 0,
+    };
+    let mut events = Vec::new();
+    for (i, (parameter, value)) in [
+        (ControlParameter::FmOperator1Level, 20.0),
+        (ControlParameter::FmOperator2Level, 99.0),
+        (ControlParameter::FmOperator6Level, 0.0),
+        (ControlParameter::FmFeedback, 2.0),
+        (ControlParameter::FmLfoPitchDepth, 90.0),
+        (ControlParameter::FmLfoAmplitudeDepth, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        events.push(ControlEvent {
+            ramp_frames: 9_600,
+            ..ControlEvent::new(4_800 * i as u64, target, parameter, value)
+        });
+    }
+    let mut synth = Synth::new_stereo(&score, 48000, &options).unwrap();
+    synth.prepare_controls(&events, 16).unwrap();
+    let mut buffer = vec![0.0f32; 480];
+    COUNTING.set(true);
+    for _ in 0..400 {
+        synth.fill(&mut buffer);
+    }
+    synth.reset();
+    synth.fill(&mut buffer);
+    COUNTING.set(false);
+    assert_eq!(ALLOCATIONS.load(Ordering::SeqCst), 0);
+    assert_eq!(FREES.load(Ordering::SeqCst), 0);
+    assert!(buffer.iter().any(|&s| s != 0.0));
+}

@@ -128,7 +128,8 @@ over two runs:
 cargo bench --bench engine --all-features -- --quick synth/fm-6
 ```
 
-One noisy machine; tables on named hardware belong to #148.
+One noisy machine. Measurements on named hardware, for two, four and six operators
+with and without `oversample=2`, are in [the FM voice contract](fm-voice.md#cost).
 
 ## Not done
 

@@ -57,6 +57,17 @@
 
 ### Added
 
+- FM release gate (#148): checksums of every FM preset at 44.1 and 48 kHz, mono and
+  stereo, and of a generated DX7 bank; a prepared FM stream through the mixer
+  matches the offline render for blocks of 1 to 4096 frames; every algorithm at its
+  most extreme settings, and seeded random patches, stay finite and within the
+  documented level bound; voice stealing under held-note controls allocates
+  nothing. `benches/engine.rs` gains four-operator cases and two-operator
+  oversampling, and `docs/fm-voice.md` records the measured cost on named hardware
+  and what is not emulated. `examples/fm_listening.rs` renders the listening set:
+  every preset, the FM sound-effect kinds and the voices of a DX7 file. No sample
+  changes.
+
 - Instrument presets (#126): `preset=NAME` on an `instrument` line starts from one of
   twelve chiptune and synthwave instruments, and the line's other keys replace only
   the preset's keys of the same name. `synth::INSTRUMENT_PRESETS` and

@@ -51,7 +51,8 @@ is switched off: it is silent and modulates nothing.
 | `oversample` | `oversample` | 1 or 2; see [Aliasing](#aliasing) | 1 |
 
 `voices * unison` is at most 32 (`MAX_FM_UNISON_VOICES`), which bounds one instrument
-to 192 operators. #148 may raise or lower this from benchmarks.
+to 192 operators. #148 kept it: on the hardware under [Cost](#cost), up to
+sixteen six-operator voices render at 6.7 times real time on one core.
 
 | Field | Text key (`pitch` line) | Range | Default |
 | --- | --- | --- | --- |
@@ -526,6 +527,11 @@ Rules:
 - Unison copies are normalized by their count, as synthwave oscillators are.
 - Output is not limited. With velocity sensitivity a carrier can reach about 0.92,
   so the bound for one note is `0.92 * carriers`, before `volume` and the score gain.
+  Two exceptions: with `oversample=2` the half-band filter can overshoot by up to
+  1.61 times (the sum of its taps' magnitudes), and a held-note level control above
+  the patch's level raises the operator by the difference on top of velocity and
+  scaling, which can pass the bound. `tests/fm_gate.rs` checks the bound, with the
+  filter's factor, for every algorithm at its extremes and for seeded random patches.
   This is the same policy as synthwave resonance: the patch author manages level.
 - `volume` (0..=15) and channel volume apply as for every instrument.
 
@@ -615,8 +621,57 @@ Velocity, level scaling and rate scaling are computed once at note-on, from the
 authored pitch plus `transpose` and the note's velocity, and held for the note. A
 legato note does not attack, so it keeps the values of the note that did.
 
+## What is not emulated
+
+The instrument is faithful to the DX7's voice parameters, not to its circuits (see
+[Decisions](#decisions)). In particular:
+
+- **The sound of the hardware.** Its converter, its reduced precision, its noise and
+  its own aliasing are not reproduced. Rendering is clean; `oversample=2` reduces
+  aliasing further (see [Aliasing](#aliasing)).
+- **Detune** uses one constant step, where the hardware's step varies slightly with
+  pitch (see [Conversion curves](#conversion-curves)).
+- **LFO amplitude modulation** follows a published approximation, not a measurement
+  of the hardware, and the `sample-hold` sequence is the engine's own.
+- **Function data** (portamento, pitch-bend range, controller assignments) and other
+  Yamaha formats are not read (see [DX7 voice data](#dx7-voice-data)).
+- **Output and voices.** The DX7 is mono, dry and sixteen-voice. Here each instrument
+  has its own voice count, pan, unison, glide and the mixer's effects.
+
+Nothing compares the output with recordings of the hardware; the tests check this
+contract's formulas, a reference renderer and Bessel-function sideband levels.
+
 ## Cost
 
-`benches/engine.rs` has `synth/fm-2op` and `synth/fm-6op`: two tracks of eight
-voices each. Run `cargo bench --bench engine --all-features -- --quick synth/fm`.
-Measured numbers on named hardware belong to #148.
+`benches/engine.rs` has six FM cases. Each plays two tracks of the same patch with
+`voices=8`, a four-note chord every eighth and a line of sixteenths, so up to sixteen
+voices sound at once, for 10 s of 48 kHz stereo:
+
+- `synth/fm-2op`: two operators (algorithm 2);
+- `synth/fm-4op`: four operators, the six-operator patch with operators 5 and 6 off,
+  which also removes its feedback loop and one of its three carriers;
+- `synth/fm-6op`: six operators in three stacks (algorithm 5), with feedback and a
+  pitch envelope;
+- each again with `oversample=2` (`-2x`), the aliasing policy of [Aliasing](#aliasing).
+
+Measured for #148 on 2026-12-21: AMD Ryzen 7 1700X (8 cores, 16 threads, 3.4 GHz),
+16 GB, Windows 10, Rust 1.100.1, release profile, one thread, `--quick --runs 5`.
+"Real time" is how many times faster than playback the steady blocks render; the
+callback is the time of one 256-frame block, whose deadline is 5333 µs.
+
+| Case | Real time | Callback p50 | Callback p99 | Slowest callback | Allocations |
+| --- | --- | --- | --- | --- | --- |
+| `fm-2op` | 11.0× | 481 µs | 788 µs | 2028 µs | 0 |
+| `fm-2op-2x` | 5.5× | 956 µs | 1520 µs | 2931 µs | 0 |
+| `fm-4op` | 8.7× | 578 µs | 1021 µs | 2110 µs | 0 |
+| `fm-4op-2x` | 4.2× | 1129 µs | 2123 µs | 3799 µs | 0 |
+| `fm-6op` | 6.7× | 748 µs | 1237 µs | 2929 µs | 0 |
+| `fm-6op-2x` | 3.6× | 1427 µs | 2373 µs | 4381 µs | 0 |
+
+No callback missed its deadline. The raw results are in
+[`performance/fm-windows.csv`](performance/fm-windows.csv). These numbers describe this
+machine only; they are not a guarantee for another. Reproduce them with:
+
+```text
+cargo bench --bench engine --all-features -- --quick --runs 5 synth/fm
+```
